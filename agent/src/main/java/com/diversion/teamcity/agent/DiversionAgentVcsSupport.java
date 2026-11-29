@@ -15,7 +15,9 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Agent-side VCS support for Diversion
@@ -23,6 +25,8 @@ import java.util.List;
  * Assumes 'dv login' has been run on the agent before use.
  */
 public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateByCheckoutRules2 {
+
+    private static final long REPEATED_LINE_LOG_INTERVAL_MILLIS = 30_000;
 
     @NotNull
     @Override
@@ -224,14 +228,24 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
             Process process = pb.start();
 
-            // Stream output to build log
+            // Stream output to build log. Without a terminal, dv reprints its sync progress block
+            // on every update, so a line that differs only in its numbers is logged at most once
+            // per interval.
             StringBuilder output = new StringBuilder();
+            Map<String, Long> lastLoggedMillis = new HashMap<>();
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    logger.message("  " + line);
                     output.append(line).append("\n");
+                    String key = line.replaceAll("[0-9]", "");
+                    long now = System.currentTimeMillis();
+                    Long last = lastLoggedMillis.get(key);
+                    if (last != null && now - last < REPEATED_LINE_LOG_INTERVAL_MILLIS) {
+                        continue;
+                    }
+                    lastLoggedMillis.put(key, now);
+                    logger.message("  " + line);
                 }
             }
 

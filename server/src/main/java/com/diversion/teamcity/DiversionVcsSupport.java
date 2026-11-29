@@ -147,8 +147,9 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         if (files == null) return;
 
         for (File file : files) {
-            // Skip .dv directory
-            if (file.getName().equals(".dv")) continue;
+            // The workspace marker must not reach agents: dv run there would attach to the
+            // server's workspace.
+            if (file.getName().equals(".diversion")) continue;
 
             String filePath = relativePath.isEmpty() ? file.getName() : relativePath + "/" + file.getName();
 
@@ -318,6 +319,13 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 if (dvPath == null || dvPath.trim().isEmpty()) {
                     errors.add(new InvalidProperty(DiversionSettings.DV_EXECUTABLE_PATH,
                             "Diversion executable path is required"));
+                }
+
+                // Change detection runs dv in this clone in both checkout modes.
+                String workingDir = properties.get(DiversionSettings.WORKING_DIRECTORY);
+                if (workingDir == null || workingDir.trim().isEmpty()) {
+                    errors.add(new InvalidProperty(DiversionSettings.WORKING_DIRECTORY,
+                            "Working directory is required: a dedicated clone of the repository on the TeamCity server"));
                 }
 
                 return errors;

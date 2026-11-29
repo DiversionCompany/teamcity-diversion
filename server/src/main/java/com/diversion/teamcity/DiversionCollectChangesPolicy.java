@@ -5,7 +5,6 @@ import jetbrains.buildServer.vcs.*;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -60,23 +59,8 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
         int numCommits = toCommitNum - fromCommitNum;
         String logOutput = executor.getLog(numCommits + DiversionSettings.LOG_FETCH_BUFFER);
 
-        // Parse log with executor for file change detection via dv ls
         DiversionLogParser parser = new DiversionLogParser(executor);
-        List<ModificationData> allMods = parser.parse(logOutput, toRoot);
-
-        // Filter to only commits between fromVersion and currentVersion
-        List<ModificationData> filteredMods = new ArrayList<>();
-        for (ModificationData mod : allMods) {
-            try {
-                int modCommitNum = DiversionLogParser.extractCommitNumber(mod.getVersion());
-                if (modCommitNum > fromCommitNum && modCommitNum <= toCommitNum) {
-                    filteredMods.add(mod);
-                }
-            } catch (VcsException e) {
-                LOG.warn("Error extracting commit number from " + mod.getVersion() + ": " + e.getMessage());
-                // Skip commits with invalid IDs
-            }
-        }
+        List<ModificationData> filteredMods = parser.parse(logOutput, toRoot, fromCommitNum, toCommitNum);
 
         // Sort by commit number (oldest first)
         filteredMods.sort(new Comparator<ModificationData>() {

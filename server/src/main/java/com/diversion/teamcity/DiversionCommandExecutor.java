@@ -8,7 +8,6 @@ import org.jetbrains.annotations.Nullable;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -265,35 +264,12 @@ public class DiversionCommandExecutor {
     }
 
     /**
-     * Get the list of files for a commit with their status
-     * Uses 'dv ls <commitId> <filename>' which outputs JSON to a file
-     *
-     * @param commitId Commit ID to get files for
-     * @return JSON string containing file information with status codes
-     * @throws VcsException if the command fails
+     * The files a commit changed compared to its first parent, as `dv show --name-status` prints
+     * them: one "A", "M", "D" or "R" line per file, after the commit header.
      */
     @NotNull
-    public String getCommitFiles(@NotNull String commitId) throws VcsException {
-        File tempFile = null;
-        try {
-            // Create a temporary file for the output
-            tempFile = File.createTempFile("dv-ls-", ".json");
-
-            // Run dv ls <commitId> <outputFile>
-            execute("ls", commitId, tempFile.getAbsolutePath());
-
-            // Read the JSON output
-            String json = new String(Files.readAllBytes(tempFile.toPath()), "UTF-8");
-
-            return json;
-        } catch (Exception e) {
-            throw new VcsException("Failed to get file list for commit " + commitId + ": " + e.getMessage(), e);
-        } finally {
-            // Clean up temp file
-            if (tempFile != null && tempFile.exists()) {
-                tempFile.delete();
-            }
-        }
+    public String getCommitChanges(@NotNull String commitId) throws VcsException {
+        return execute("show", commitId, "--name-status", "--color", "never");
     }
 
     /**

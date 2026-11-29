@@ -50,20 +50,20 @@
             <td>
                 <props:textProperty name="dvExecutablePath" className="longField" maxlength="512"/>
                 <span class="smallNote">
-                    Path to the Diversion executable (default: dv)
-                    <br/>Leave as 'dv' if it's in your system PATH
+                    Path to the Diversion executable on the TeamCity server (default: dv)
+                    <br/>Leave as 'dv' if it's in your system PATH. Build agents always run 'dv' from their PATH.
                 </span>
                 <span class="error" id="error_dvExecutablePath"></span>
             </td>
         </tr>
 
         <tr>
-            <th><label for="workingDirectory">Working Directory:</label></th>
+            <th><label for="workingDirectory">Working Directory:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
             <td>
                 <props:textProperty name="workingDirectory" className="longField" maxlength="512"/>
                 <span class="smallNote">
-                    Working directory for Diversion operations
-                    <br/><strong>Required for server-side checkout</strong>. Leave empty for agent-side checkout.
+                    A dedicated clone of the repository on the TeamCity server, used to detect new commits.
+                    <br/><strong>Required for both checkout modes.</strong> Don't use a developer's workspace or a build's checkout directory.
                 </span>
                 <span class="error" id="error_workingDirectory"></span>
             </td>
@@ -76,8 +76,8 @@
     <h3>Important Notes:</h3>
     <ul>
         <li>Both <strong>server-side</strong> and <strong>agent-side</strong> checkout modes are supported</li>
-        <li><strong>Server-side checkout</strong>: Requires <strong>Working Directory</strong> to be configured. Agents don't need Diversion CLI.</li>
-        <li><strong>Agent-side checkout</strong>: Requires Diversion CLI (<code>dv</code>) installed on all build agents</li>
+        <li><strong>Server-side checkout</strong>: Agents don't need Diversion CLI.</li>
+        <li><strong>Agent-side checkout</strong> (recommended for large repositories): Requires Diversion CLI (<code>dv</code>) in the PATH of the account that runs each build agent</li>
         <li>The Diversion CLI (<code>dv</code>) must be installed on the TeamCity server (for change detection)</li>
         <li><strong style="color: #d00;">REQUIRED:</strong> Run <code>dv login</code> on the TeamCity server before configuring this VCS root</li>
         <li><strong>For agent-side checkout:</strong> Run <code>dv login</code> on all build agents</li>
