@@ -13,11 +13,15 @@ import org.jetbrains.annotations.NotNull;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Agent-side VCS support for Diversion
@@ -26,7 +30,15 @@ import java.util.Map;
  */
 public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateByCheckoutRules2 {
 
-    private static final long REPEATED_LINE_LOG_INTERVAL_MILLIS = 30_000;
+    private static final long PROGRESS_LOG_INTERVAL_MILLIS = 30_000;
+    private static final int MAX_REPORTED_LINES = 50;
+
+    // The lines dv prints while it waits for a sync; each one is reprinted on every refresh.
+    private static final String[] PROGRESS_PREFIXES = {
+            "Sync in progress", "Local workspace is syncing", "Inbound changes", "Outbound changes",
+            "Queued filesystem events", "Currently syncing", "Downloading ", "Uploading "
+    };
+    private static final Pattern ACTIVE_TRANSFERS = Pattern.compile("^\\d+ active blob transfers");
 
     @NotNull
     @Override
@@ -191,7 +203,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
             // Consume output
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 while (reader.readLine() != null) {
                     // Just consume the output
                 }
@@ -202,6 +214,17 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** The kind of a dv progress line, or null when the line is not progress. */
+    static String progressKind(String line) {
+        String trimmed = line.trim();
+        for (String prefix : PROGRESS_PREFIXES) {
+            if (trimmed.startsWith(prefix)) {
+                return prefix;
+            }
+        }
+        return ACTIVE_TRANSFERS.matcher(trimmed).find() ? "active blob transfers" : null;
     }
 
     /**
@@ -229,22 +252,26 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
             Process process = pb.start();
 
             // Stream output to build log. Without a terminal, dv reprints its sync progress block
-            // on every update, so a line that differs only in its numbers is logged at most once
-            // per interval.
-            StringBuilder output = new StringBuilder();
+            // every 200 ms, so each kind of progress line is logged at most once per interval.
+            Deque<String> lastLines = new ArrayDeque<>();
             Map<String, Long> lastLoggedMillis = new HashMap<>();
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    output.append(line).append("\n");
-                    String key = line.replaceAll("[0-9]", "");
-                    long now = System.currentTimeMillis();
-                    Long last = lastLoggedMillis.get(key);
-                    if (last != null && now - last < REPEATED_LINE_LOG_INTERVAL_MILLIS) {
-                        continue;
+                    lastLines.addLast(line);
+                    if (lastLines.size() > MAX_REPORTED_LINES) {
+                        lastLines.removeFirst();
                     }
-                    lastLoggedMillis.put(key, now);
+                    String progressKind = progressKind(line);
+                    if (progressKind != null) {
+                        long now = System.currentTimeMillis();
+                        Long last = lastLoggedMillis.get(progressKind);
+                        if (last != null && now - last < PROGRESS_LOG_INTERVAL_MILLIS) {
+                            continue;
+                        }
+                        lastLoggedMillis.put(progressKind, now);
+                    }
                     logger.message("  " + line);
                 }
             }
@@ -252,7 +279,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 throw new VcsException("Diversion command failed with exit code " + exitCode +
-                    "\nOutput: " + output.toString());
+                    "\nLast output lines:\n" + String.join("\n", lastLines));
             }
 
         } catch (Exception e) {

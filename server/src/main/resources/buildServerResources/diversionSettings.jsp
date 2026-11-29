@@ -62,8 +62,8 @@
             <td>
                 <props:textProperty name="workingDirectory" className="longField" maxlength="512"/>
                 <span class="smallNote">
-                    A dedicated clone of the repository on the TeamCity server, used to detect new commits.
-                    <br/><strong>Required for both checkout modes.</strong> Don't use a developer's workspace or a build's checkout directory.
+                    A dedicated clone of the repository on the TeamCity server. The plugin detects new commits in it and, for server-side checkout, builds the patches from it.
+                    <br/><strong>Required for both checkout modes.</strong> The plugin checks out other versions here and discards local changes, so don't use a developer's workspace or a build's checkout directory.
                 </span>
                 <span class="error" id="error_workingDirectory"></span>
             </td>

@@ -21,7 +21,7 @@ public class DiversionSettings {
     public static final String DV_EXECUTABLE_PATH = "dvExecutablePath";
 
     /**
-     * Working directory for Diversion operations (optional)
+     * A dedicated clone of the repository on the TeamCity server (required in both checkout modes)
      */
     public static final String WORKING_DIRECTORY = "workingDirectory";
 
@@ -49,4 +49,9 @@ public class DiversionSettings {
      * Extra commits to fetch when retrieving log (buffer to ensure we get all needed commits)
      */
     public static final int LOG_FETCH_BUFFER = 10;
+
+    /**
+     * The most entries 'dv log' returns in one call
+     */
+    public static final int MAX_LOG_ENTRIES = 1000;
 }

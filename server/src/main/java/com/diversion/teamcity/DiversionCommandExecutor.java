@@ -8,6 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,7 +57,7 @@ public class DiversionCommandExecutor {
 
             // Read stdout
             StringBuilder stdout = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (stdout.length() > 0) {
@@ -68,7 +69,7 @@ public class DiversionCommandExecutor {
 
             // Read stderr
             StringBuilder stderr = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (stderr.length() > 0) {
@@ -210,17 +211,6 @@ public class DiversionCommandExecutor {
     }
 
     /**
-     * Clone a repository to a local path
-     *
-     * @param repoId Repository ID (e.g., "dv.repo.12345")
-     * @param targetPath Local path where the repository should be cloned
-     * @throws VcsException if clone fails
-     */
-    public void cloneRepository(@NotNull String repoId, @NotNull File targetPath) throws VcsException {
-        execute("clone", repoId, targetPath.getAbsolutePath(), "--new-workspace");
-    }
-
-    /**
      * Checkout a specific commit, branch, or tag
      *
      * @param ref Reference to checkout (commit ID, branch name, etc.)
@@ -270,47 +260,6 @@ public class DiversionCommandExecutor {
     @NotNull
     public String getCommitChanges(@NotNull String commitId) throws VcsException {
         return execute("show", commitId, "--name-status", "--color", "never");
-    }
-
-    /**
-     * Check if a Diversion workspace is initialized in the working directory
-     *
-     * @return true if workspace exists, false otherwise
-     */
-    public boolean isWorkspaceInitialized() {
-        if (workingDirectory == null || !workingDirectory.exists()) {
-            return false;
-        }
-
-        // Check if .dv directory exists (workspace marker)
-        File dvDir = new File(workingDirectory, ".dv");
-        return dvDir.exists() && dvDir.isDirectory();
-    }
-
-    /**
-     * Ensure workspace is initialized, clone if necessary
-     *
-     * @param repoId Repository ID to clone if workspace doesn't exist
-     * @throws VcsException if initialization fails
-     */
-    public void ensureWorkspaceInitialized(@NotNull String repoId) throws VcsException {
-        if (isWorkspaceInitialized()) {
-            return; // Already initialized
-        }
-
-        if (workingDirectory == null) {
-            throw new VcsException("Cannot initialize workspace: working directory is not configured");
-        }
-
-        // Create working directory if it doesn't exist
-        if (!workingDirectory.exists()) {
-            if (!workingDirectory.mkdirs()) {
-                throw new VcsException("Failed to create working directory: " + workingDirectory.getAbsolutePath());
-            }
-        }
-
-        // Clone the repository
-        cloneRepository(repoId, workingDirectory);
     }
 
     /**

@@ -159,7 +159,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
                     // Create a relative File object for the patch (not the absolute file)
                     File relativeFile = new File(filePath);
-                    builder.createBinaryFile(relativeFile, filePath, fis, file.length());
+                    builder.createBinaryFile(relativeFile, null, fis, file.length());
                 } catch (Exception e) {
                     throw new VcsException("Failed to add file to patch: " + filePath, e);
                 }
@@ -189,7 +189,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                             break;
                         }
                         try (java.io.FileInputStream fis = new java.io.FileInputStream(addedFile)) {
-                            builder.createBinaryFile(new File(filePath), filePath, fis, addedFile.length());
+                            builder.createBinaryFile(new File(filePath), null, fis, addedFile.length());
                         } catch (Exception e) {
                             throw new VcsException("Failed to add file: " + filePath, e);
                         }
@@ -210,7 +210,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                             break;
                         }
                         try (java.io.FileInputStream fis = new java.io.FileInputStream(changedFile)) {
-                            builder.changeOrCreateBinaryFile(new File(filePath), filePath, fis, changedFile.length());
+                            builder.changeOrCreateBinaryFile(new File(filePath), null, fis, changedFile.length());
                         } catch (Exception e) {
                             throw new VcsException("Failed to change file: " + filePath, e);
                         }

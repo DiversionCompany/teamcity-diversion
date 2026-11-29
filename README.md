@@ -22,7 +22,7 @@ non-default branch.
 **✅ Working Features:**
 - ✅ **Change Detection**: Automatically detects new commits and triggers builds
 - ✅ **File-Level Changes**: Shows actual changed files with status (added/modified/deleted)
-- ✅ **Server-Side Checkout**: Build patches on TeamCity server (requires working directory)
+- ✅ **Server-Side Checkout**: Build patches on TeamCity server
 - ✅ **Agent-Side Checkout**: Full support for `dv` commands on agents
 - ✅ **Branch Monitoring**: Track specific branches for changes, including non-default branches
 - ✅ **Build Triggering**: New commits automatically trigger configured builds
@@ -38,8 +38,11 @@ non-default branch.
 - Java 8 or later
 - Diversion CLI (`dv`) installed for change detection
 
+- A dedicated Diversion clone of the repository, set as the VCS root's **Working Directory** (required in both checkout modes)
+- A `dv` version that supports `dv show --name-status` (February 2026 or later)
+
 ### Build Agents (for Agent-Side Checkout)
-- Diversion CLI (`dv`) installed and available in PATH
+- Diversion CLI (`dv`) in the PATH of the account that runs the agent. Agents always run `dv` from the PATH; the **DV Executable Path** setting applies on the server only.
 - Diversion authentication configured (`dv login` must be run)
 - **Note:** Required only if using agent-side checkout mode
 
@@ -68,8 +71,8 @@ The plugin ZIP will be created at: `build/target/teamcity-diversion-vcs.zip`
 
 - **Repository ID**: Your Diversion repository ID (format: `dv.repo.<uuid>`)
 - **Branch Name**: The branch to monitor (default: `main`)
-- **DV Executable Path**: Path to `dv` executable (default: `dv`)
-- **Working Directory**: Path to your diversion workspace on your server
+- **DV Executable Path**: Path to `dv` executable on the server (default: `dv`)
+- **Working Directory** (required): Path to a dedicated Diversion clone on your server. Change detection runs in it in both modes, and server-side checkout builds patches from it.
 
 ### Finding Your Repository ID
 
@@ -84,7 +87,7 @@ This will display your repository ID in the format `dv.repo.<uuid>`.
 ### Change Detection
 1. TeamCity polls the Diversion repository for new commits
 2. Plugin uses `dv branch` to get the latest commit on the monitored branch
-3. Plugin uses `dv ls <commitId> <file>` to get file-level changes with status codes
+3. Plugin uses `dv show <commitId> --name-status` to get each new commit's added, modified, deleted and renamed files
 4. If new commits are detected, TeamCity triggers configured builds showing actual changed files
 
 ### Checkout Methods
@@ -93,7 +96,6 @@ Both server-side and agent-side checkout are supported. Choose the mode that bes
 
 **Server-Side Checkout**:
 - TeamCity server builds patches and sends them to agents
-- Requires **Working Directory** to be configured in VCS root settings
 - Server uses `dv checkout` to retrieve file contents for patch building
 - Agents receive patches and don't need Diversion CLI installed
 - Best for environments where installing CLI on agents is impractical
@@ -103,7 +105,7 @@ Both server-side and agent-side checkout are supported. Choose the mode that bes
 - Agent runs `dv clone` on first checkout
 - Subsequent checkouts use `dv update` and `dv checkout` for fast incremental updates
 - Requires Diversion CLI installed and authenticated on all agents
-- Best for distributed teams where agents have full CLI access
+- Recommended for large repositories: files go straight from Diversion to the agents, not through the TeamCity server
 
 > **The VCS root's Working Directory must be a dedicated Diversion workspace.**
 > The poll path runs `dv checkout --discard-changes` against it, so any uncommitted work

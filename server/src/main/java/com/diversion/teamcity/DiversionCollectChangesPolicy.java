@@ -6,7 +6,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -56,27 +55,20 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
         // Update workspace to get latest changes from remote
         executor.update();
 
-        int numCommits = toCommitNum - fromCommitNum;
-        String logOutput = executor.getLog(numCommits + DiversionSettings.LOG_FETCH_BUFFER);
+        // The log starts at the branch head, which may be past toVersion by now (a rebuild, a
+        // queued build). Commit numbers are repo-wide, so head - from bounds the number of
+        // this branch's commits to fetch.
+        int headCommitNum = DiversionLogParser.extractCommitNumber(executor.getBranchHead(branchName));
+        int numCommits = Math.max(headCommitNum, toCommitNum) - fromCommitNum;
+        String logOutput = executor.getLog(Math.min(numCommits + DiversionSettings.LOG_FETCH_BUFFER,
+                DiversionSettings.MAX_LOG_ENTRIES));
 
         DiversionLogParser parser = new DiversionLogParser(executor);
-        List<ModificationData> filteredMods = parser.parse(logOutput, toRoot, fromCommitNum, toCommitNum);
-
-        // Sort by commit number (oldest first)
-        filteredMods.sort(new Comparator<ModificationData>() {
-            @Override
-            public int compare(ModificationData o1, ModificationData o2) {
-                try {
-                    int num1 = DiversionLogParser.extractCommitNumber(o1.getVersion());
-                    int num2 = DiversionLogParser.extractCommitNumber(o2.getVersion());
-                    return Integer.compare(num1, num2);
-                } catch (VcsException e) {
-                    return 0;
-                }
-            }
-        });
-
-        return filteredMods;
+        if (!parser.reachesCommit(logOutput, fromCommitNum)) {
+            LOG.warn("The last " + DiversionSettings.MAX_LOG_ENTRIES + " commits of branch " + branchName
+                    + " do not reach " + fromVersion + ", so older changes up to " + toVersion + " are not listed");
+        }
+        return parser.parse(logOutput, toRoot, fromCommitNum, toCommitNum);
     }
 
     @NotNull
