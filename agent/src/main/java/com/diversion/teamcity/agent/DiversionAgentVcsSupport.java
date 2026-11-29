@@ -38,6 +38,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
             "Sync in progress", "Local workspace is syncing", "Inbound changes", "Outbound changes",
             "Queued filesystem events", "Currently syncing", "Downloading ", "Uploading "
     };
+    private static final Pattern TERMINAL_CODES = Pattern.compile("\u001B\\[[0-9;]*[A-Za-z]");
     private static final Pattern ACTIVE_TRANSFERS = Pattern.compile("^\\d+ active blob transfers");
 
     @NotNull
@@ -218,7 +219,8 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
     /** The kind of a dv progress line, or null when the line is not progress. */
     static String progressKind(String line) {
-        String trimmed = line.trim();
+        // dv starts some progress lines with a terminal "clear line" code.
+        String trimmed = TERMINAL_CODES.matcher(line).replaceAll("").trim();
         for (String prefix : PROGRESS_PREFIXES) {
             if (trimmed.startsWith(prefix)) {
                 return prefix;
