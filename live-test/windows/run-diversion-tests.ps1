@@ -8,7 +8,7 @@
 #   DV_TEST_BRANCH          branch to build (default main; test-repo.ps1 Create sets it)
 #   DV_TEST_API_URL         default https://api.test.diversion.dev/v0
 #   DV_TEST_SERVER_ADDRESS  default empty: dvt signs in to the test environment by itself
-#   DV_TEST_LARGE_MB        size of the commit that the stop case downloads (default 300)
+#   DV_TEST_LARGE_MB        size of the commit that the stop case downloads (default 500)
 #   TC_TOKEN                TeamCity super user token (start-teamcity.ps1 sets it)
 
 . "$PSScriptRoot/common.ps1"
@@ -21,7 +21,7 @@ if ($repoId -notmatch '^dv\.repo\.[0-9a-f-]+$') { throw "DV_TEST_REPO_ID must lo
 $branch = if ($env:DV_TEST_BRANCH) { $env:DV_TEST_BRANCH } else { 'main' }
 $apiUrl = if ($env:DV_TEST_API_URL) { $env:DV_TEST_API_URL } else { 'https://api.test.diversion.dev/v0' }
 $serverAddress = $env:DV_TEST_SERVER_ADDRESS
-$largeMb = if ($env:DV_TEST_LARGE_MB) { [int]$env:DV_TEST_LARGE_MB } else { 300 }
+$largeMb = if ($env:DV_TEST_LARGE_MB) { [int]$env:DV_TEST_LARGE_MB } else { 500 }
 
 $start = Get-Date
 $work = 'C:\lt'
@@ -122,14 +122,17 @@ function New-Commit {
 
 function Get-Build {
     param([string]$Id)
-    Invoke-Tc -Path "/app/rest/builds/id:$Id`?fields=id,state,status,statusText,revisions(revision(version)),canceledInfo(text)"
+    Invoke-Tc -Path "/app/rest/builds/id:$Id`?fields=id,state,status,statusText,revisions(revision(version,internalVersion)),canceledInfo(text)"
 }
 
 function Get-BuildRevision {
     param($Build)
     $revisions = $Build.PSObject.Properties['revisions']
     if (-not $revisions -or -not $revisions.Value.PSObject.Properties['revision']) { return '' }
-    @($revisions.Value.revision)[0].version
+    # 'version' is the display name, for example "Commit #2 (dv.commit.2)".
+    $revision = @($revisions.Value.revision)[0]
+    if ($revision.PSObject.Properties['internalVersion']) { return $revision.internalVersion }
+    ([regex]::Match($revision.version, 'dv\.commit\.\d+')).Value
 }
 
 function Save-BuildLog {
@@ -160,22 +163,6 @@ function Wait-Build {
     }
     Save-BuildLog $Id
     $build
-}
-
-# Asks TeamCity to check the VCS root now and waits until it knows $Commit. A build also checks
-# for changes when it starts, so this only makes the build pick the newest commit more reliably.
-function Wait-TeamCityKnows {
-    param([string]$Commit)
-    try {
-        Invoke-Tc -Method POST -Path '/app/rest/vcs-root-instances/commitHookNotification?locator=vcsRoot:(id:DvLive_Root)' `
-            -Accept 'text/plain' | Out-Null
-        Wait-Until -What "TeamCity to see $Commit" -TimeoutSec 120 -IntervalSec 3 -Condition {
-            $changes = Invoke-Tc -Path '/app/rest/changes?locator=vcsRoot:(id:DvLive_Root),count:1&fields=change(version)'
-            @($changes.change)[0].version -eq $Commit
-        } | Out-Null
-    } catch {
-        Write-Host "TeamCity did not list $Commit yet; the build checks for changes itself: $_"
-    }
 }
 
 # Runs one build of $Mode at $Commit and checks that its checkout dir holds exactly $Expected.
@@ -220,7 +207,6 @@ function Invoke-Case {
     }
     foreach ($mode in $modes.Keys) {
         try {
-            Wait-TeamCityKnows $commit
             Test-Checkout $Case $mode $commit $expected -Clean:$Clean
         } catch {
             Add-Result $Case $mode $false "error: $_"
@@ -231,6 +217,17 @@ function Invoke-Case {
 function Get-DownloadProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name = 'dvt.exe'" |
             Where-Object { $_.CommandLine -match '\sdownload\s' })
+}
+
+# One line per process: ID, parent, start time and command line. dvt download has no token in it.
+function Format-Processes {
+    param($Processes)
+    $lines = foreach ($p in $Processes) {
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)"
+        $parentName = if ($parent) { $parent.Name } else { 'ended' }
+        "pid $($p.ProcessId) (parent $($p.ParentProcessId) $parentName, started $($p.CreationDate.ToString('HH:mm:ss'))): $($p.CommandLine)"
+    }
+    $lines -join ' | '
 }
 
 # --- Setup ----------------------------------------------------------------------------------
@@ -388,7 +385,6 @@ try {
     foreach ($mode in $modes.Keys) {
         try {
             $config = $modes[$mode]
-            Wait-TeamCityKnows $commit
             $id = Start-Build $config.BuildType
             $seen = Wait-Until -What "dvt download of build $id" -TimeoutSec 300 -IntervalSec 1 -Condition {
                 if ((Get-DownloadProcesses).Count -gt 0) { return 'download' }
@@ -400,19 +396,32 @@ try {
                 continue
             }
             Start-Sleep -Seconds 1
+            Write-Output "Before the stop: $(Format-Processes (Get-DownloadProcesses))"
             Invoke-Tc -Method POST -Path "/app/rest/builds/id:$id" -Body @{ comment = 'stop test'; readdIntoQueue = $false } | Out-Null
+            $stoppedAt = Get-Date
             $stopped = Wait-Build $id
             if ($stopped.status -eq 'SUCCESS') {
                 Add-Result $case $mode $false "build $id finished before the stop; raise DV_TEST_LARGE_MB"
                 continue
             }
-            try {
-                Wait-Until -What 'dvt download to stop' -TimeoutSec 90 -IntervalSec 2 -Condition {
-                    (Get-DownloadProcesses).Count -eq 0
-                } | Out-Null
-                Write-Output "Stopped build $id ($($stopped.status)); its dvt download stopped too"
-            } catch {
-                Add-Result $case $mode $false "dvt download still runs 90 s after build $id was stopped"
+            # A stopped build must stop its dv command. Wait long enough to tell a slow exit from a
+            # process that nobody stopped, and log what is left.
+            $left = @()
+            $after = 0
+            for ($wait = 0; $wait -lt 300; $wait += 2) {
+                $left = Get-DownloadProcesses
+                if ($left.Count -eq 0) { break }
+                if ($wait -eq 10) { Write-Output "10 s after the stop: $(Format-Processes $left)" }
+                Start-Sleep -Seconds 2
+            }
+            $after = [int]((Get-Date) - $stoppedAt).TotalSeconds
+            if ($left.Count -gt 0) {
+                Add-Result $case $mode $false "dvt download still runs $after s after build $id was stopped: $(Format-Processes $left)"
+                $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            } elseif ($after -gt 15) {
+                Add-Result $case $mode $false "dvt download ended only $after s after build $id was stopped (download finished on its own?)"
+            } else {
+                Write-Output "Stopped build $id ($($stopped.status)); dvt download ended within $after s"
             }
             Test-Checkout $case $mode $commit $expected
         } catch {
