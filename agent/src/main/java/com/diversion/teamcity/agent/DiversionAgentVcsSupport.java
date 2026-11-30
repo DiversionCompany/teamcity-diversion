@@ -15,12 +15,6 @@ import jetbrains.buildServer.vcs.VcsRoot;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.FileVisitResult;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -65,7 +59,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         if (DiversionSettings.trimToNull(root.getProperty(DiversionSettings.API_TOKEN)) == null) {
             return AgentCheckoutAbility.canNotCheckout("The VCS root has no Diversion API token.");
         }
-        String dv = DiversionSettings.dvExecutable(root.getProperty(DiversionSettings.DV_EXECUTABLE));
+        String dv = DiversionSettings.dvExecutable(root);
         if (!canRun(dv)) {
             return AgentCheckoutAbility.noVcsClientOnAgent("Cannot run the Diversion CLI (" + dv + ") on this agent."
                     + " Install it, or set the Diversion executable of the VCS root.");
@@ -77,14 +71,8 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
     public void updateSources(@NotNull VcsRoot root, @NotNull CheckoutRules checkoutRules, @NotNull String toVersion,
                               @NotNull File checkoutDirectory, @NotNull AgentRunningBuild build,
                               boolean cleanCheckout) throws VcsException {
-        String repoId = DiversionSettings.trimToNull(root.getProperty(DiversionSettings.REPOSITORY_ID));
-        String token = DiversionSettings.trimToNull(root.getProperty(DiversionSettings.API_TOKEN));
-        if (repoId == null) {
-            throw new VcsException("The VCS root has no repository ID.");
-        }
-        if (token == null) {
-            throw new VcsException("The VCS root has no Diversion API token.");
-        }
+        String repoId = DiversionSettings.repoId(root);
+        String token = DiversionSettings.token(root);
         List<String> patterns;
         try {
             patterns = DvCli.downloadPatterns(checkoutRules);
@@ -100,16 +88,24 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         if (!checkoutRules.getExcludeRules().isEmpty()) {
             logger.message("Diversion: the checkout rules exclude some files, but dv downloads them too.");
         }
-        if (cleanCheckout) {
-            logger.message("Diversion: clean checkout, deleting the checkout dir");
-            deleteContents(checkoutDirectory.toPath());
+        String dv = DiversionSettings.dvExecutable(root);
+        boolean oldWorkspace = isOldWorkspace(checkoutDirectory);
+        if (oldWorkspace) {
+            // Earlier versions of this plugin ran "dv clone" here. The dv agent keeps syncing a
+            // registered workspace, and would record the download as local changes.
+            logger.message("Diversion: the checkout dir is a Diversion workspace from an earlier plugin version."
+                    + " Unregistering it and downloading again.");
+            unregister(dv, checkoutDirectory, logger);
+        }
+        boolean repair = cleanCheckout || oldWorkspace;
+        if (repair) {
+            logger.message("Diversion: deleting the contents of the checkout dir");
+            DirCleaner.deleteContents(checkoutDirectory.toPath());
         }
         // --repair makes dv check every file again instead of trusting its record of the last run.
-        DvCheckout.signInAndDownload(runner,
-                DiversionSettings.dvExecutable(root.getProperty(DiversionSettings.DV_EXECUTABLE)),
-                token,
+        DvCheckout.signInAndDownload(runner, dv, token,
                 DiversionSettings.trimToNull(root.getProperty(DiversionSettings.SERVER_ADDRESS)),
-                checkoutDirectory, repoId, toVersion, patterns, cleanCheckout, false,
+                checkoutDirectory, repoId, toVersion, patterns, repair, false,
                 line -> logger.message("  " + line));
         logger.message("Diversion: checkout of " + toVersion + " is complete");
     }
@@ -124,33 +120,31 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         }
     }
 
-    /** Deletes everything in the dir, and never follows a symlink out of it. */
-    static void deleteContents(@NotNull Path dir) throws VcsException {
-        if (!Files.isDirectory(dir)) {
-            return;
+    /**
+     * True when the dir holds a workspace that "dv clone" made: its ".diversion" folder has a
+     * "dv.ws.*" config file. "dv download" also makes ".diversion", but only for temp files.
+     */
+    static boolean isOldWorkspace(@NotNull File checkoutDirectory) {
+        File[] entries = new File(checkoutDirectory, ".diversion").listFiles();
+        if (entries == null) {
+            return false;
         }
-        try {
-            Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.delete(file);
-                    return FileVisitResult.CONTINUE;
-                }
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (name.startsWith("dv.ws.") && !name.endsWith(".db")) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-                @Override
-                public FileVisitResult postVisitDirectory(Path visited, IOException e) throws IOException {
-                    if (e != null) {
-                        throw e;
-                    }
-                    if (!visited.equals(dir)) {
-                        Files.delete(visited);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            throw new VcsException("Could not delete the checkout dir " + dir + " for a clean checkout. Another"
-                    + " process may hold a file in it open: " + e.getMessage(), e);
+    /** Best effort: when it fails, the delete that follows still clears the dir. */
+    private void unregister(@NotNull String dv, @NotNull File checkoutDirectory, @NotNull BuildProgressLogger logger) {
+        try {
+            runner.run(Arrays.asList(dv, "unregister", "-f"), checkoutDirectory, Collections.<String, String>emptyMap(),
+                    Collections.<String>emptyList(), line -> logger.message("  " + line), "unregister the old workspace");
+        } catch (VcsException e) {
+            logger.warning("Diversion: could not unregister the old workspace: " + e.getMessage());
         }
     }
 }

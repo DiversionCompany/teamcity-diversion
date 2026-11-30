@@ -146,6 +146,32 @@ public class PatchWriterTest {
         assertTrue(builder.calls.isEmpty());
     }
 
+    @Test
+    public void fullPatchSkipsAJunction() throws Exception {
+        // Java reports a Windows junction as a folder that is also "other"; CI runs on Linux.
+        File dir = temp.newFolder("download");
+        File junction = new File(dir, "junction");
+        write(new File(junction, "secret.txt"));
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        java.nio.file.attribute.BasicFileAttributes other = new java.nio.file.attribute.BasicFileAttributes() {
+            public java.nio.file.attribute.FileTime lastModifiedTime() { return null; }
+            public java.nio.file.attribute.FileTime lastAccessTime() { return null; }
+            public java.nio.file.attribute.FileTime creationTime() { return null; }
+            public boolean isRegularFile() { return false; }
+            public boolean isDirectory() { return true; }
+            public boolean isSymbolicLink() { return false; }
+            public boolean isOther() { return true; }
+            public long size() { return 0; }
+            public Object fileKey() { return null; }
+        };
+
+        java.nio.file.FileVisitResult result = new PatchWriter(builder, CheckoutRules.DEFAULT, dir)
+                .fullPatchVisitor(dir.toPath()).preVisitDirectory(junction.toPath(), other);
+
+        assertEquals(java.nio.file.FileVisitResult.SKIP_SUBTREE, result);
+        assertTrue(builder.calls.isEmpty());
+    }
+
     static void assumeSymlinks() {
         Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
     }

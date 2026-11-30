@@ -1,10 +1,12 @@
 package com.diversion.teamcity;
 
+import com.diversion.teamcity.common.FileLinks;
 import com.intellij.openapi.diagnostic.Logger;
 import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -57,7 +59,7 @@ final class DiversionPaths {
     }
 
     /**
-     * False when the file or a folder on its path inside the dir is a symbolic link, or the file is
+     * False when the file or a folder on its path inside the dir is a link or a junction, or the file is
      * outside the dir. A link can point anywhere on the server, for example at dv's credentials or
      * at a ".diversion" folder, and a patch would send that file to agents. A missing file returns
      * true, so callers report it.
@@ -72,8 +74,8 @@ final class DiversionPaths {
         Path current = root;
         for (Path segment : root.relativize(target)) {
             current = current.resolve(segment);
-            if (Files.isSymbolicLink(current)) {
-                LOG.warn("Diversion: skipping " + path + ": " + root.relativize(current) + " is a symbolic link");
+            if (isLink(current)) {
+                LOG.warn("Diversion: skipping " + path + ": " + root.relativize(current) + " is a link or a junction");
                 return false;
             }
             if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
@@ -81,5 +83,14 @@ final class DiversionPaths {
             }
         }
         return true;
+    }
+
+    private static boolean isLink(@NotNull Path path) {
+        try {
+            return FileLinks.isLink(path);
+        } catch (IOException e) {
+            // Unreadable: treat it as a link, so nothing is read through it.
+            return true;
+        }
     }
 }

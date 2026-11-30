@@ -9,7 +9,6 @@ import jetbrains.buildServer.util.PasswordReplacer;
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.impl.VcsRootImpl;
-import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -81,18 +80,56 @@ public class DiversionAgentVcsSupportTest {
     }
 
     @Test
-    public void deleteContentsDoesNotFollowSymlinks() throws Exception {
-        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
-        File outside = temp.newFolder("outside");
-        File keep = new File(outside, "keep.txt");
-        Files.write(keep.toPath(), new byte[]{1});
+    public void anOldClonedWorkspaceIsUnregisteredEmptiedAndRepaired() throws Exception {
         File checkout = temp.newFolder("checkout");
-        Files.createSymbolicLink(new File(checkout, "link").toPath(), outside.toPath());
+        File config = new File(checkout, ".diversion/dv.ws.1234");
+        assertTrue(config.getParentFile().mkdirs());
+        Files.write(config.toPath(), new byte[]{1});
+        Files.write(new File(checkout, "old.txt").toPath(), new byte[]{1});
 
-        DiversionAgentVcsSupport.deleteContents(checkout.toPath());
+        new DiversionAgentVcsSupport(runner).updateSources(root(), CheckoutRules.DEFAULT, "dv.commit.12",
+                checkout, build(), false);
 
-        assertTrue(keep.exists());
-        assertEquals(0, checkout.list().length);
+        assertEquals(Arrays.asList("/opt/dv", "unregister", "-f"), commands.get(0));
+        assertEquals("authenticate", commands.get(1).get(1));
+        assertTrue(commands.get(2).contains("--repair"));
+        assertFalse(new File(checkout, "old.txt").exists());
+        assertFalse(config.exists());
+    }
+
+    @Test
+    public void aFailedUnregisterStillCleansAndDownloads() throws Exception {
+        File checkout = temp.newFolder("checkout");
+        File config = new File(checkout, ".diversion/dv.ws.1234");
+        assertTrue(config.getParentFile().mkdirs());
+        Files.write(config.toPath(), new byte[]{1});
+        DvCheckout.Runner failingUnregister = (command, dir, env, secrets, output, what) -> {
+            if (command.get(1).equals("unregister")) {
+                throw new VcsException("no agent");
+            }
+            return runner.run(command, dir, env, secrets, output, what);
+        };
+
+        new DiversionAgentVcsSupport(failingUnregister).updateSources(root(), CheckoutRules.DEFAULT, "dv.commit.12",
+                checkout, build(), false);
+
+        assertFalse(config.exists());
+        assertTrue(commands.get(1).contains("--repair"));
+    }
+
+    @Test
+    public void aDownloadDirIsNotAnOldWorkspace() throws Exception {
+        // dv download keeps its temp files in .diversion too.
+        File checkout = temp.newFolder("checkout");
+        assertTrue(new File(checkout, ".diversion").mkdirs());
+        Files.write(new File(checkout, ".diversion/tmp-123").toPath(), new byte[]{1});
+        assertFalse(DiversionAgentVcsSupport.isOldWorkspace(checkout));
+
+        new DiversionAgentVcsSupport(runner).updateSources(root(), CheckoutRules.DEFAULT, "dv.commit.12",
+                checkout, build(), false);
+
+        assertEquals(2, commands.size());
+        assertFalse(commands.get(1).contains("--repair"));
     }
 
     @Test

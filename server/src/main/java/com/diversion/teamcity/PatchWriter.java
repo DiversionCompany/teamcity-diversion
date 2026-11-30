@@ -1,11 +1,11 @@
 package com.diversion.teamcity;
 
+import com.diversion.teamcity.common.FileLinks;
 import com.intellij.openapi.diagnostic.Logger;
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.patches.PatchBuilder;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -41,44 +41,53 @@ final class PatchWriter {
     void writeAll() throws VcsException {
         Path root = dir.toPath();
         try {
-            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attrs) throws IOException {
-                    if (folder.equals(root)) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    String path = relative(root, folder);
-                    if (!DiversionPaths.isSafeRelativePath(path)) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    String target = rules.map(path);
-                    if (target != null && isEmpty(folder)) {
-                        builder.createDirectory(new File(target));
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    // The walk does not follow links, so a link shows here as a file that is not regular.
-                    if (!attrs.isRegularFile()) {
-                        LOG.warn("Diversion: skipping " + relative(root, file) + ", which is not a regular file");
-                        return FileVisitResult.CONTINUE;
-                    }
-                    String path = relative(root, file);
-                    String target = DiversionPaths.isSafeRelativePath(path) ? rules.map(path) : null;
-                    if (target != null) {
-                        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                            // No file mode: TeamCity would read the path as a mode.
-                            builder.createBinaryFile(new File(target), null, in, attrs.size());
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            Files.walkFileTree(root, fullPatchVisitor(root));
         } catch (IOException e) {
             throw new VcsException("Could not build the patch from " + dir + ": " + e.getMessage(), e);
         }
+    }
+
+    @NotNull
+    SimpleFileVisitor<Path> fullPatchVisitor(@NotNull Path root) {
+        return new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attrs) throws IOException {
+                if (folder.equals(root)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                String path = relative(root, folder);
+                if (FileLinks.isLink(attrs)) {
+                    LOG.warn("Diversion: skipping " + path + ", which is a link or a junction");
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                if (!DiversionPaths.isSafeRelativePath(path)) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                String target = rules.map(path);
+                if (target != null && isEmpty(folder)) {
+                    builder.createDirectory(new File(target));
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                // The walk does not follow links, so a link shows here as a file that is not regular.
+                if (!attrs.isRegularFile()) {
+                    LOG.warn("Diversion: skipping " + relative(root, file) + ", which is not a regular file");
+                    return FileVisitResult.CONTINUE;
+                }
+                String path = relative(root, file);
+                String target = DiversionPaths.isSafeRelativePath(path) ? rules.map(path) : null;
+                if (target != null) {
+                    try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                        // No file mode: TeamCity would read the path as a mode.
+                        builder.createBinaryFile(new File(target), null, in, attrs.size());
+                    }
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        };
     }
 
     /**
@@ -152,10 +161,7 @@ final class PatchWriter {
         return root.relativize(path).toString().replace(File.separatorChar, '/');
     }
 
-    private static boolean isEmpty(@Nullable Path folder) throws IOException {
-        if (folder == null) {
-            return false;
-        }
+    private static boolean isEmpty(@NotNull Path folder) throws IOException {
         try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
             return !entries.iterator().hasNext();
         }
