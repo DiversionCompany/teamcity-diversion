@@ -10,9 +10,9 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.*;
 
 /**
@@ -244,26 +244,30 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
     }
 
     /**
-     * False when reading the file would leave the working directory: the file is a symbolic
-     * link, or a folder on its path is one. A missing file returns true, so callers report it.
+     * False when the file is outside the working directory or any folder on its path, or the
+     * file itself, is a symbolic link: a link can point at dv's credentials or anywhere on the
+     * server. A missing file returns true, so callers report it.
      */
     static boolean isReadableInside(@NotNull File workingDir, @NotNull File file, @NotNull String filePath) {
-        if (isSymbolicLink(file, filePath)) {
+        Path root = workingDir.toPath().toAbsolutePath().normalize();
+        Path target = file.toPath().toAbsolutePath().normalize();
+        if (!target.startsWith(root) || target.equals(root)) {
+            LOG.warn("Diversion.buildPatch: skipping file outside the working directory: " + filePath);
             return false;
         }
-        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            return true;
-        }
-        try {
-            if (file.toPath().toRealPath().startsWith(workingDir.toPath().toRealPath())) {
+        Path current = root;
+        for (Path segment : root.relativize(target)) {
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                LOG.warn("Diversion.buildPatch: skipping " + filePath + ": " + root.relativize(current)
+                        + " is a symbolic link");
+                return false;
+            }
+            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
                 return true;
             }
-        } catch (IOException e) {
-            LOG.warn("Diversion.buildPatch: cannot resolve " + filePath + ": " + e.getMessage());
-            return false;
         }
-        LOG.warn("Diversion.buildPatch: skipping file outside the working directory: " + filePath);
-        return false;
+        return true;
     }
 
     @Nullable

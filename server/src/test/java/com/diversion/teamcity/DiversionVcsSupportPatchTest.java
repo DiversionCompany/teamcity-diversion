@@ -60,6 +60,19 @@ public class DiversionVcsSupportPatchTest {
     }
 
     @Test
+    public void readingIsRefusedThroughALinkThatPointsInsideTheDir() throws Exception {
+        File work = temp.newFolder("work3");
+        write(new File(work, ".diversion/credentials"));
+        write(new File(work, "real/file.txt"));
+        Files.createSymbolicLink(new File(work, "toconfig").toPath(), new File(work, ".diversion").toPath());
+        Files.createSymbolicLink(new File(work, "toself").toPath(), work.toPath());
+
+        assertEquals(false, DiversionVcsSupport.isReadableInside(work, new File(work, "toconfig/credentials"), "toconfig/credentials"));
+        assertEquals(false, DiversionVcsSupport.isReadableInside(work, new File(work, "toself/real/file.txt"), "toself/real/file.txt"));
+        assertEquals(false, DiversionVcsSupport.isReadableInside(work, new File(work, "../escape"), "../escape"));
+    }
+
+    @Test
     public void incrementalPatchRemovesBeforeAddingAndSkipsSymbolicLinks() throws Exception {
         File work = temp.newFolder("work");
         write(new File(work, "a.txt"));
