@@ -22,6 +22,7 @@ import java.net.HttpURLConnection;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +53,8 @@ final class DiversionApiClient implements DiversionApi {
     private final String apiUrl;
     private final String token;
     private final HostResolver resolver;
+    /** For the compare and file contents; tests make it short. */
+    int longReadTimeoutMillis = LONG_READ_TIMEOUT_MILLIS;
 
     /** Finds the addresses of a host name; tests replace it. */
     interface HostResolver {
@@ -145,7 +148,7 @@ final class DiversionApiClient implements DiversionApi {
                            @NotNull ChangeSink sink) throws VcsException {
         String path = "/repos/" + encode(repoId) + "/compare?other_id=" + encode(otherId) + "&recurse=all_changes"
                 + (baseId == null ? "" : "&base_id=" + encode(baseId));
-        HttpURLConnection connection = open(apiUrl(path), true, "GET", LONG_READ_TIMEOUT_MILLIS);
+        HttpURLConnection connection = open(apiUrl(path), true, "GET", longReadTimeoutMillis);
         try {
             checkStatus(connection, path);
             // Read item by item: a large compare must not be held in memory as a whole.
@@ -210,7 +213,7 @@ final class DiversionApiClient implements DiversionApi {
         for (String segment : filePath.split("/", -1)) {
             path.append('/').append(encode(segment));
         }
-        HttpURLConnection connection = open(apiUrl(path.toString()), true, "GET", LONG_READ_TIMEOUT_MILLIS);
+        HttpURLConnection connection = open(apiUrl(path.toString()), true, "GET", longReadTimeoutMillis);
         try {
             for (int redirects = 0; ; redirects++) {
                 int status = connection.getResponseCode();
@@ -236,7 +239,7 @@ final class DiversionApiClient implements DiversionApi {
                     if (!sameOrigin) {
                         refuseInternalAddress(target, filePath);
                     }
-                    connection = open(target, sameOrigin, "GET", LONG_READ_TIMEOUT_MILLIS);
+                    connection = open(target, sameOrigin, "GET", longReadTimeoutMillis);
                     continue;
                 }
                 checkStatus(connection, path.toString());
@@ -424,8 +427,9 @@ final class DiversionApiClient implements DiversionApi {
 
     @NotNull
     private VcsException unreachable(@NotNull String path, @NotNull IOException e) {
-        return new VcsException("Could not read " + pathOnly(path) + " from the Diversion API at " + apiUrl + ": "
-                + e.getClass().getSimpleName() + " " + e.getMessage(), e);
+        String message = "Could not read " + pathOnly(path) + " from the Diversion API at " + apiUrl + ": "
+                + e.getClass().getSimpleName() + " " + e.getMessage();
+        return e instanceof SocketTimeoutException ? new ApiTimeoutException(message, e) : new VcsException(message, e);
     }
 
     /** @return the bytes, or null when the stream holds more than maxBytes */

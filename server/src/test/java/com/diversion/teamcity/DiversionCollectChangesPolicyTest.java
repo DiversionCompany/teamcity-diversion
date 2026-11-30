@@ -158,6 +158,20 @@ public class DiversionCollectChangesPolicyTest {
     }
 
     @Test
+    public void aCommitWhoseFileListTimesOutIsListedWithoutFiles() throws Exception {
+        FakeApi api = new FakeApi().history(3, 2, 1)
+                .compare("dv.commit.1", "dv.commit.2", added("a"))
+                .compare("dv.commit.2", "dv.commit.3", added("b"));
+        api.timeoutFor = "dv.commit.2";
+
+        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.3");
+
+        assertEquals(2, mods.size());
+        assertTrue(mods.get(0).getChanges().isEmpty());
+        assertEquals(1, mods.get(1).getChanges().size());
+    }
+
+    @Test
     public void anApiErrorReachesTeamCity() {
         // No compare is set up, so the fake answers 429 like a busy server.
         FakeApi api = new FakeApi().history(3, 2);

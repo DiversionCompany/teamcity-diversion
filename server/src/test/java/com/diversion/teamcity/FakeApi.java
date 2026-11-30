@@ -22,6 +22,8 @@ final class FakeApi implements DiversionApi {
     boolean restricted;
     /** Set when a compare sink asked to stop before the last item. */
     boolean stoppedEarly;
+    /** The commit whose compare times out after the first item, like a huge commit. */
+    String timeoutFor;
 
     /** Adds commits to the history; give them highest first. Each one's parent is the next. */
     FakeApi history(long... numbers) {
@@ -64,6 +66,9 @@ final class FakeApi implements DiversionApi {
     public boolean compare(@NotNull String repoId, @Nullable String baseId, @NotNull String otherId,
                            @NotNull ChangeSink sink) throws VcsException {
         calls.add("compare " + baseId + ".." + otherId);
+        if (otherId.equals(timeoutFor)) {
+            throw new ApiTimeoutException("Read timed out", new java.net.SocketTimeoutException("Read timed out"));
+        }
         List<ApiChange> changes = compares.get(baseId + ".." + otherId);
         if (changes == null) {
             throw new VcsException("The Diversion API answered 429 for /repos/" + repoId + "/compare.");

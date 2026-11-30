@@ -138,19 +138,29 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
                                                  int maxChanges) throws VcsException {
         String parent = commit.firstParent();
         List<ApiChange> items = new ArrayList<>();
-        // An API error must reach TeamCity, which tries again: a commit stored without its files is stored for good.
-        boolean restricted = api.compare(repoId, parent, commit.id, change -> {
-            if (items.size() < maxChanges) {
-                items.add(change);
-                return true;
+        // Other API errors must reach TeamCity, which tries again: a commit stored without its files is stored for good.
+        try {
+            boolean restricted = api.compare(repoId, parent, commit.id, change -> {
+                if (items.size() < maxChanges) {
+                    items.add(change);
+                    return true;
+                }
+                // has_restricted_files comes after the items, so it is not read either.
+                LOG.warn("Commit " + commit.id + " changes more than " + maxChanges + " paths. TeamCity lists only"
+                        + " the first " + maxChanges + ", and does not know whether the token's user can read every"
+                        + " file of the commit.");
+                return false;
+            });
+            if (restricted) {
+                LOG.warn("The token's user cannot read some files of commit " + commit.id
+                        + ", so TeamCity does not list them.");
             }
-            LOG.warn("Commit " + commit.id + " changes more than " + maxChanges + " paths. TeamCity lists only the"
-                    + " first " + maxChanges + ".");
-            return false;
-        });
-        if (restricted) {
-            LOG.warn("The token's user cannot read some files of commit " + commit.id
-                    + ", so TeamCity does not list them.");
+        } catch (ApiTimeoutException e) {
+            // Every check would time out on the same commit again and never get past it. Patches use
+            // their own compare and still fail.
+            LOG.warn("The file list of commit " + commit.id + " took too long to read, so TeamCity lists the commit"
+                    + " without its files: " + e.getMessage());
+            items.clear();
         }
         List<VcsChange> changes = ChangeMapper.vcsChanges(items, commit.id, parent);
         return new ModificationData(commit.date, changes, commit.message, commit.author, root, commit.id, commit.id);

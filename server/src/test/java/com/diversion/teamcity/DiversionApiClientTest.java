@@ -362,6 +362,21 @@ public class DiversionApiClientTest {
     }
 
     @Test
+    public void aReadTimeoutIsAnApiTimeoutException() throws Exception {
+        java.net.ServerSocket silent = new java.net.ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        try {
+            DiversionApiClient client = new DiversionApiClient("http://127.0.0.1:" + silent.getLocalPort() + "/v0", TOKEN);
+            client.longReadTimeoutMillis = 300;
+            client.compare("dv.repo.1", null, "dv.commit.1", change -> true);
+            fail("expected ApiTimeoutException");
+        } catch (ApiTimeoutException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("SocketTimeoutException"));
+        } finally {
+            silent.close();
+        }
+    }
+
+    @Test
     public void createTagPostsTheNameAndCommit() throws Exception {
         answers.put("/v0/repos/dv.repo.1/tags", new Answer(201, "{\"id\":\"dv.tag.1\"}", null));
         client().createTag("dv.repo.1", "release_1", "dv.commit.3");
