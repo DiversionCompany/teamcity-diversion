@@ -12,9 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +30,6 @@ final class DiversionWebhookHandler {
 
     static final String COMMIT_CREATED = "v1.repo.commit.created";
     static final int MAX_BODY_BYTES = 1024 * 1024;
-    private static final int REMEMBERED_DELIVERIES = 1000;
 
     private static final Logger LOG = Logger.getInstance(DiversionWebhookHandler.class.getName());
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -65,15 +62,6 @@ final class DiversionWebhookHandler {
             this.body = body;
         }
     }
-
-    /** Diversion sends a delivery again when it gets no answer; a second copy needs no second check. */
-    private final Map<String, Boolean> seenDeliveries =
-            Collections.synchronizedMap(new LinkedHashMap<String, Boolean>() {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-                    return size() > REMEMBERED_DELIVERIES;
-                }
-            });
 
     /**
      * @param header    a request header by name, or null
@@ -124,9 +112,6 @@ final class DiversionWebhookHandler {
         String repoId = text(data, "repository_id");
         if (eventType == null || repoId == null) {
             return error(400, "The event has no type or no repository_id");
-        }
-        if (seenDeliveries.putIfAbsent(deliveryId, Boolean.TRUE) != null) {
-            return new Answer(200, JSON.createObjectNode().put("duplicate", true).toString());
         }
         Set<String> checked = new LinkedHashSet<>();
         if (COMMIT_CREATED.equals(eventType)) {

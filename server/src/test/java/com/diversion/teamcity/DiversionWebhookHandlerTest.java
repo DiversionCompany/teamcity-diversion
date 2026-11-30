@@ -46,15 +46,16 @@ public class DiversionWebhookHandlerTest {
     }
 
     @Test
-    public void aRepeatedDeliveryChecksNothing() throws Exception {
+    public void aRepeatedDeliveryIdChecksAgain() throws Exception {
+        // Diversion sends one message per repo to every endpoint with the same id, and retries
+        // after an error; one more check for changes costs little.
         send("d1", commit("dv.repo.1", "main"), SECRET);
         checked.clear();
 
         DiversionWebhookHandler.Answer answer = send("d1", commit("dv.repo.1", "main"), SECRET);
 
         assertEquals(200, answer.status);
-        assertEquals("{\"duplicate\":true}", answer.body);
-        assertTrue(checked.isEmpty());
+        assertEquals(Arrays.asList("Main_Build", "Main_Tests"), checked);
     }
 
     @Test
