@@ -89,26 +89,34 @@ public final class DvCli {
     }
 
     /**
-     * The dv download patterns for TeamCity checkout rules. An include rule for a path gives two
-     * patterns: the path itself (a file) and everything under it (a dir). Rules that dv patterns
-     * cannot express give the whole repo: wildcards, and exclude rules (the excluded files are
-     * downloaded too).
-     *
-     * @throws UnsupportedRulesException when a rule puts files at another path ("+:src=>dest"),
-     *                                   because dv writes each file at its repo path
+     * The dv download patterns for agent-side checkout. Same as {@link #sourcePatterns}, but a rule
+     * that puts files at another path ("+:src=>dest") throws, because dv writes each file at its
+     * repo path.
      */
     @NotNull
     public static List<String> downloadPatterns(@NotNull CheckoutRules rules) throws UnsupportedRulesException {
-        List<String> patterns = new ArrayList<>();
-        boolean wholeRepo = rules.containsWildcards();
         for (IncludeRule rule : rules.getIncludeRules()) {
-            String from = normalize(rule.getFrom());
-            String to = normalize(rule.getTo());
-            if (!from.equals(to)) {
+            if (!normalize(rule.getFrom()).equals(normalize(rule.getTo()))) {
                 throw new UnsupportedRulesException("The checkout rule \"" + rule + "\" puts files at another path."
                         + " Diversion agent-side checkout writes each file at its repo path. Use server-side checkout,"
                         + " or a rule without \"=>\".");
             }
+        }
+        return sourcePatterns(rules);
+    }
+
+    /**
+     * The dv download patterns for the repo paths that the include rules name. An include rule for
+     * a path gives two patterns: the path itself (a file) and everything under it (a dir). Exclude
+     * rules are ignored, so dv downloads the excluded files too. Rules with wildcards give the
+     * whole repo.
+     */
+    @NotNull
+    public static List<String> sourcePatterns(@NotNull CheckoutRules rules) {
+        List<String> patterns = new ArrayList<>();
+        boolean wholeRepo = rules.containsWildcards();
+        for (IncludeRule rule : rules.getIncludeRules()) {
+            String from = normalize(rule.getFrom());
             if (from.isEmpty() || !isPlainPath(from)) {
                 wholeRepo = true;
             } else {
@@ -120,11 +128,6 @@ public final class DvCli {
             return Collections.singletonList(WHOLE_REPO);
         }
         return patterns;
-    }
-
-    /** True when the rules leave out some files, so a log line should say that dv downloads them anyway. */
-    public static boolean hasExcludeRules(@NotNull CheckoutRules rules) {
-        return !rules.getExcludeRules().isEmpty();
     }
 
     @NotNull

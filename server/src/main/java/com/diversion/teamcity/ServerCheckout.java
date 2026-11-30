@@ -50,7 +50,8 @@ class ServerCheckout {
         if (token == null) {
             throw new VcsException("The VCS root has no Diversion API token. Set it in the VCS root settings.");
         }
-        List<String> patterns = patterns(rules);
+        // The patch maps each path with the rules, so a rule with "=>" downloads its repo side.
+        List<String> patterns = DvCli.sourcePatterns(rules);
         File dir = cacheDir(root, repoId, patterns);
         Object lock = LOCKS.computeIfAbsent(dir.getAbsolutePath(), key -> new Object());
         synchronized (lock) {
@@ -61,16 +62,6 @@ class ServerCheckout {
                     dir, repoId, commitId, patterns, false, true,
                     line -> LOG.info("Diversion dv: " + line));
             work.run(dir);
-        }
-    }
-
-    /** Server-side, the checkout rules are applied to each path, so a rule with "=>" is fine here. */
-    @NotNull
-    static List<String> patterns(@NotNull CheckoutRules rules) {
-        try {
-            return DvCli.downloadPatterns(rules);
-        } catch (DvCli.UnsupportedRulesException e) {
-            return Collections.singletonList(DvCli.WHOLE_REPO);
         }
     }
 

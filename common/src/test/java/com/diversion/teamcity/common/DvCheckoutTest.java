@@ -42,8 +42,7 @@ public class DvCheckoutTest {
         assertEquals(DvCli.authenticate("dv", TOKEN, "dv.example.com"), commands.get(0));
         assertEquals(DvCli.download("dv", dir, "dv.repo.1", "dv.commit.9", Collections.singletonList("..."), true, false),
                 commands.get(1));
-        assertEquals("1", envs.get(0).get("DIVERSION_NO_PROMPT"));
-        assertFalse(envs.get(0).containsKey("DIVERSION_ACCOUNT_ID"));
+        assertTrue(envs.get(0).isEmpty());
         assertEquals("acc-42", envs.get(1).get("DIVERSION_ACCOUNT_ID"));
         for (String line : logged) {
             assertFalse(line, line.contains(TOKEN));

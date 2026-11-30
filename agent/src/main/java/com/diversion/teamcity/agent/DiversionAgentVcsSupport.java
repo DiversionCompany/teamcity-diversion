@@ -97,7 +97,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         BuildProgressLogger logger = build.getBuildLogger();
         logger.message("Diversion: downloading " + toVersion + " of " + repoId + " into "
                 + checkoutDirectory.getAbsolutePath());
-        if (DvCli.hasExcludeRules(checkoutRules)) {
+        if (!checkoutRules.getExcludeRules().isEmpty()) {
             logger.message("Diversion: the checkout rules exclude some files, but dv downloads them too.");
         }
         if (cleanCheckout) {

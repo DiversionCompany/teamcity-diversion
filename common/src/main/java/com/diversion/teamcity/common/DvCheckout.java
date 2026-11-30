@@ -40,7 +40,6 @@ public final class DvCheckout {
         }
         List<String> secrets = Collections.singletonList(token);
         Map<String, String> env = new HashMap<>();
-        env.put("DIVERSION_NO_PROMPT", "1");
 
         List<String> signIn = DvCli.authenticate(dv, token, serverAddress);
         output.line("Running: " + DvCli.forLog(signIn, secrets));

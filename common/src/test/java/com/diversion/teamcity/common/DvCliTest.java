@@ -63,11 +63,15 @@ public class DvCliTest {
     }
 
     @Test
-    public void excludeRulesStillDownloadTheIncludes() throws Exception {
+    public void excludeRulesAreIgnored() throws Exception {
         CheckoutRules rules = new CheckoutRules("+:Source\n-:Source/Generated");
         assertEquals(Arrays.asList("Source", "Source/..."), DvCli.downloadPatterns(rules));
-        assertTrue(DvCli.hasExcludeRules(rules));
-        assertFalse(DvCli.hasExcludeRules(new CheckoutRules("+:Source")));
+    }
+
+    @Test
+    public void sourcePatternsUseTheRepoSideOfRulesThatMoveFiles() {
+        assertEquals(Arrays.asList("Source", "Source/..."), DvCli.sourcePatterns(new CheckoutRules("+:Source=>src")));
+        assertEquals(Collections.singletonList("..."), DvCli.sourcePatterns(new CheckoutRules("+:.=>sub")));
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.diversion.teamcity;
 
 import com.diversion.teamcity.common.DiversionSettings;
 import com.diversion.teamcity.common.DvCheckout;
+import com.diversion.teamcity.common.DvCli;
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.impl.VcsRootImpl;
@@ -49,6 +50,22 @@ public class DiversionVcsSupportTest {
         List<String> download = commands.get(1);
         assertEquals(Arrays.asList("dv", "download", "--dir", cache.getAbsolutePath(), "--repo", "dv.repo.1", "--ref",
                 "dv.commit.5", "--full-files", "--", "..."), download);
+    }
+
+    @Test
+    public void aRuleThatMovesFilesDownloadsItsRepoSideOnly() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        CheckoutRules rules = new CheckoutRules("+:Source=>src");
+        File cache = checkout.cacheDir(root, "dv.repo.1", Arrays.asList("Source", "Source/..."));
+        write(new File(cache, "Source/Main.cpp"));
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+
+        FakeVcsSupport.create(new FakeApi(), checkout).buildPatch(root, null, "dv.commit.5", builder, rules);
+
+        assertEquals(Collections.singletonList("create src/Main.cpp mode=null = Main.cpp"), builder.calls);
+        List<String> download = commands.get(1);
+        assertEquals(Arrays.asList("--", "Source", "Source/..."), download.subList(download.size() - 3, download.size()));
     }
 
     @Test
@@ -129,9 +146,7 @@ public class DiversionVcsSupportTest {
         ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
         VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
         File all = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
-        File source = checkout.cacheDir(root, "dv.repo.1", ServerCheckout.patterns(new CheckoutRules("+:Source")));
+        File source = checkout.cacheDir(root, "dv.repo.1", DvCli.sourcePatterns(new CheckoutRules("+:Source")));
         assertFalse(all.equals(source));
-        // Server-side, a rule with "=>" downloads the whole repo and the rules map each path.
-        assertEquals(Collections.singletonList("..."), ServerCheckout.patterns(new CheckoutRules("+:Source=>src")));
     }
 }

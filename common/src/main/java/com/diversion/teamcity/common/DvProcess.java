@@ -2,7 +2,6 @@ package com.diversion.teamcity.common;
 
 import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -36,13 +35,10 @@ public final class DvProcess {
      * @throws VcsException when dv cannot start or ends with an exit code other than 0
      */
     @NotNull
-    public static String run(@NotNull List<String> command, @Nullable File workingDir,
+    public static String run(@NotNull List<String> command, @NotNull File workingDir,
                              @NotNull Map<String, String> env, @NotNull List<String> secrets,
                              @NotNull Output output, @NotNull String what) throws VcsException {
-        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
-        if (workingDir != null) {
-            builder.directory(workingDir);
-        }
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).directory(workingDir);
         builder.environment().putAll(env);
         Process process;
         try {
@@ -55,7 +51,9 @@ public final class DvProcess {
             // dv must fail, not wait, when it asks a question.
             process.getOutputStream().close();
             Lines lines = new Lines(secrets, output);
-            readLines(process.getInputStream(), lines);
+            try (InputStream stdout = process.getInputStream()) {
+                readLines(stdout, lines);
+            }
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 throw new VcsException("Could not " + what + " (dv exit code " + exitCode + "). Last output lines:\n"
