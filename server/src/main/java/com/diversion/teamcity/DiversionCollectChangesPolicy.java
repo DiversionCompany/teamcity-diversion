@@ -29,10 +29,22 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
                                                    @NotNull VcsRoot toRoot,
                                                    @NotNull RepositoryStateData toState,
                                                    @NotNull CheckoutRules checkoutRules) throws VcsException {
-        // Extract version strings from repository states
         String fromVersion = fromState.getBranchRevisions().values().iterator().next();
         String toVersion = toState.getBranchRevisions().values().iterator().next();
+        return collectChanges(toRoot, fromVersion, toVersion, false);
+    }
 
+    /**
+     * The branch's commits in (fromVersion, toVersion], oldest first.
+     *
+     * @param requireAllCommits throw when the log window does not reach fromVersion, instead of
+     *                          listing only the newest commits
+     */
+    @NotNull
+    List<ModificationData> collectChanges(@NotNull VcsRoot root,
+                                          @NotNull String fromVersion,
+                                          @NotNull String toVersion,
+                                          boolean requireAllCommits) throws VcsException {
         LOG.debug("Collecting changes from " + fromVersion + " to " + toVersion);
 
         // Parse commit numbers
@@ -44,10 +56,10 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
         }
 
         // Get log of commits
-        DiversionCommandExecutor executor = myVcs.createExecutorForRoot(toRoot);
+        DiversionCommandExecutor executor = myVcs.createExecutorForRoot(root);
 
         // Get branch name to checkout (to get out of detached state)
-        String branchName = toRoot.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
+        String branchName = root.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
 
         // Checkout branch first (to get out of detached state if needed), discarding any local changes
         executor.checkout(branchName, true);
@@ -65,10 +77,17 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
 
         DiversionLogParser parser = new DiversionLogParser(executor);
         if (!parser.reachesCommit(logOutput, fromCommitNum)) {
-            LOG.warn("The last " + DiversionSettings.MAX_LOG_ENTRIES + " commits of branch " + branchName
-                    + " do not reach " + fromVersion + ", so older changes up to " + toVersion + " are not listed");
+            String gap = "The last " + DiversionSettings.MAX_LOG_ENTRIES + " commits of branch " + branchName
+                    + " do not reach " + fromVersion;
+            // A patch built from part of the commits misses their file changes. Polling must not
+            // fail here: it would retry the same range on every poll and never recover.
+            if (requireAllCommits) {
+                throw new VcsException(gap + ", so an incremental patch up to " + toVersion
+                        + " would miss files. Run a clean checkout of the build instead.");
+            }
+            LOG.warn(gap + ", so older changes up to " + toVersion + " are not listed");
         }
-        return parser.parse(logOutput, toRoot, fromCommitNum, toCommitNum);
+        return parser.parse(logOutput, root, fromCommitNum, toCommitNum);
     }
 
     @NotNull
