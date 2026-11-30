@@ -268,14 +268,19 @@ final class DiversionApiClient implements DiversionApi {
 
     /**
      * A redirect to another host must not reach the TeamCity server's own network: the server
-     * would fetch an internal URL for whoever controls the answer.
+     * would fetch an internal URL for whoever controls the answer. An on-prem deployment, whose API
+     * host is itself internal, may keep its storage internal too. A host that does not resolve here
+     * is left to the proxy, which resolves it outside.
      */
     private void refuseInternalAddress(@NotNull URL target, @NotNull String filePath) throws VcsException {
+        if (isApiHostInternal()) {
+            return;
+        }
         InetAddress[] addresses;
         try {
             addresses = resolver.resolve(target.getHost());
         } catch (UnknownHostException e) {
-            throw new VcsException("The Diversion API sent " + filePath + " to the unknown host " + target.getHost() + ".");
+            return;
         }
         for (InetAddress address : addresses) {
             if (isInternal(address)) {
@@ -283,6 +288,19 @@ final class DiversionApiClient implements DiversionApi {
                         + ", which is an internal address (" + address.getHostAddress() + "). TeamCity does not follow it.");
             }
         }
+    }
+
+    private boolean isApiHostInternal() {
+        try {
+            for (InetAddress address : resolver.resolve(new URL(apiUrl).getHost())) {
+                if (isInternal(address)) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            // Not resolvable here (a proxy resolves it): treat it as a public host.
+        }
+        return false;
     }
 
     static boolean isInternal(@NotNull InetAddress address) {

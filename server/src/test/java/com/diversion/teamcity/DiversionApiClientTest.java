@@ -246,16 +246,45 @@ public class DiversionApiClientTest {
 
     @Test
     public void aRedirectToAnotherHostOnAnInternalAddressIsRefused() throws Exception {
-        answers.put(BLOBS + "internal.txt", new Answer(204, "", storageUrl + "/storage/internal"));
+        String storage = storageUrl.replace("127.0.0.1", "localhost");
+        answers.put(BLOBS + "internal.txt", new Answer(204, "", storage + "/storage/internal"));
         answers.put("/storage/internal", new Answer(200, "secret", null));
+        // A public API host; the storage host resolves to an internal address.
+        DiversionApiClient client = new DiversionApiClient(url, TOKEN, host -> new InetAddress[]{
+                InetAddress.getByName(host.equals("127.0.0.1") ? "203.0.113.10" : "10.0.0.7")});
         try {
-            // The real resolver: the storage server is on 127.0.0.1.
-            new DiversionApiClient(url, TOKEN).fileContent("dv.repo.1", "dv.commit.3", "internal.txt");
+            client.fileContent("dv.repo.1", "dv.commit.3", "internal.txt");
             fail("expected VcsException");
         } catch (VcsException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("internal address"));
         }
         assertEquals(1, requests.size());
+    }
+
+    @Test
+    public void anOnPremApiMayRedirectToInternalStorage() throws Exception {
+        String storage = storageUrl.replace("127.0.0.1", "localhost");
+        answers.put(BLOBS + "onprem.txt", new Answer(204, "", storage + "/storage/onprem"));
+        answers.put("/storage/onprem", new Answer(200, "onprem", null));
+        // The API host itself is internal, so this is an on-prem deployment.
+        DiversionApiClient client = new DiversionApiClient(url, TOKEN, host -> new InetAddress[]{
+                InetAddress.getByName(host.equals("127.0.0.1") ? "10.0.0.5" : "10.0.0.6")});
+
+        assertArrayEquals(bytes("onprem"), client.fileContent("dv.repo.1", "dv.commit.3", "onprem.txt"));
+        assertEquals("none", authorizationByPath.get("/storage/onprem"));
+    }
+
+    @Test
+    public void aTargetThatDoesNotResolveHereIsLeftToTheProxy() throws Exception {
+        String storage = storageUrl.replace("127.0.0.1", "localhost");
+        answers.put(BLOBS + "proxied.txt", new Answer(204, "", storage + "/storage/proxied"));
+        answers.put("/storage/proxied", new Answer(200, "proxied", null));
+        // Behind a proxy without outside DNS: no host resolves on the TeamCity server.
+        DiversionApiClient client = new DiversionApiClient(url, TOKEN, host -> {
+            throw new java.net.UnknownHostException(host);
+        });
+
+        assertArrayEquals(bytes("proxied"), client.fileContent("dv.repo.1", "dv.commit.3", "proxied.txt"));
     }
 
     @Test
@@ -281,8 +310,9 @@ public class DiversionApiClientTest {
     @Test
     public void aRedirectToAHostThatResolvesInternallyIsRefused() throws Exception {
         answers.put(BLOBS + "meta.txt", new Answer(204, "", "http://metadata.example/latest"));
-        DiversionApiClient client = new DiversionApiClient(url, TOKEN,
-                host -> new InetAddress[]{InetAddress.getByName("203.0.113.10"), InetAddress.getByName("169.254.169.254")});
+        DiversionApiClient client = new DiversionApiClient(url, TOKEN, host -> host.equals("127.0.0.1")
+                ? new InetAddress[]{InetAddress.getByName("203.0.113.10")}
+                : new InetAddress[]{InetAddress.getByName("203.0.113.10"), InetAddress.getByName("169.254.169.254")});
         try {
             client.fileContent("dv.repo.1", "dv.commit.3", "meta.txt");
             fail("expected VcsException");
