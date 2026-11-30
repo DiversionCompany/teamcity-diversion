@@ -1,46 +1,49 @@
 package com.diversion.teamcity;
 
-import com.intellij.openapi.diagnostic.Logger;
+import com.diversion.teamcity.common.DiversionSettings;
+import com.diversion.teamcity.common.DvCheckout;
 import jetbrains.buildServer.buildTriggers.vcs.AbstractVcsPropertiesProcessor;
-import jetbrains.buildServer.serverSide.PropertiesProcessor;
 import jetbrains.buildServer.serverSide.InvalidProperty;
+import jetbrains.buildServer.serverSide.PropertiesProcessor;
+import jetbrains.buildServer.serverSide.ServerPaths;
 import jetbrains.buildServer.vcs.*;
 import jetbrains.buildServer.vcs.patches.PatchBuilder;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
 import java.util.*;
 
 /**
- * Main VCS support implementation for Diversion version control system.
- *
- * <p>This plugin supports both server-side and agent-side checkout modes:
- * <ul>
- *   <li><b>Server-side checkout</b>: Implements {@link BuildPatchByCheckoutRules} to build patches on the TeamCity server.
- *       Requires WORKING_DIRECTORY configuration but agents don't need Diversion CLI.</li>
- *   <li><b>Agent-side checkout</b>: Uses {@link com.diversion.teamcity.agent.DiversionAgentVcsSupport} on agents.
- *       Requires Diversion CLI installed and authenticated on all build agents.</li>
- * </ul>
- *
- * @see DiversionCommandExecutor for CLI command execution
- * @see DiversionCollectChangesPolicy for change detection logic
+ * Diversion VCS support. Change detection, file contents and labels use the Diversion API with the
+ * VCS root's API token. Checkout runs {@code dv download}: on the agent for agent-side checkout,
+ * or on the server into a cache dir for server-side checkout.
  */
-public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules {
+public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules, TestConnectionSupport {
 
-    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
-    public DiversionVcsSupport() {
-        // Default constructor
+    /** The most changes one incremental patch holds in memory. */
+    static final int MAX_PATCH_CHANGES = 200_000;
+
+    private final ServerCheckout serverCheckout;
+
+    public DiversionVcsSupport(@NotNull ServerPaths serverPaths) {
+        this(new ServerCheckout(serverPaths.getCacheDirectory(DiversionSettings.VCS_NAME), DvCheckout.PROCESS_RUNNER));
+    }
+
+    DiversionVcsSupport(@NotNull ServerCheckout serverCheckout) {
+        this.serverCheckout = serverCheckout;
+    }
+
+    /** The API client for the root; tests return a fake. */
+    @NotNull
+    DiversionApi api(@NotNull VcsRoot root) throws VcsException {
+        return DiversionApiClient.forRoot(root);
     }
 
     @NotNull
     @Override
     public String getName() {
-        return "diversion";
+        return DiversionSettings.VCS_NAME;
     }
 
     @NotNull
@@ -58,243 +61,98 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
     @NotNull
     @Override
     public String getCurrentVersion(@NotNull VcsRoot root) throws VcsException {
-        String repoId = root.getProperty(DiversionSettings.REPOSITORY_ID);
-        String branchName = root.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
-        LOG.info("Getting current version for repository " + repoId + " branch " + branchName);
-        // Runs on TeamCity's polling interval, so it must not touch the workspace: a
-        // checkout here discards an in-progress build's uncommitted output and moves the
-        // workspace off the revision that build pinned.
-        String version = createExecutor(root).getBranchHead(branchName);
-        LOG.info("Current version: " + version);
-        return version;
-    }
-
-    @NotNull
-    public List<ModificationData> collectChanges(@NotNull VcsRoot root,
-                                                   @NotNull String fromVersion,
-                                                   @NotNull String currentVersion,
-                                                   @NotNull CheckoutRules checkoutRules) throws VcsException {
-        return getCollectChangesPolicy().collectChanges(root, fromVersion, currentVersion, true);
+        return api(root).branchHead(DiversionSettings.repoId(root), branchName(root));
     }
 
     /**
-     * Builds a patch for server-side checkout.
-     *
-     * This method enables server-side checkout by building patches that TeamCity can send to agents.
-     * The implementation uses the Diversion CLI to checkout specific versions and read file contents.
-     *
-     * <p><b>Requirements:</b>
-     * <ul>
-     *   <li>WORKING_DIRECTORY must be configured in VCS root settings</li>
-     *   <li>Diversion CLI must be installed and authenticated on TeamCity server</li>
-     * </ul>
-     *
-     * <p><b>How it works:</b>
-     * <ul>
-     *   <li>Full checkout (fromVersion=null): Checks out toVersion and adds all files to patch</li>
-     *   <li>Incremental checkout: Collects changes between versions, checks out each commit, and builds patch with modified files</li>
-     * </ul>
-     *
-     * <p><b>Note:</b> Build agents do NOT need Diversion CLI when using server-side checkout.
-     *
-     * @param root The VCS root configuration
-     * @param fromVersion The previous version (null for full checkout)
-     * @param toVersion The target version to checkout
-     * @param builder The TeamCity patch builder
-     * @param checkoutRules Checkout rules to apply
-     * @throws VcsException If checkout fails or working directory is not configured
+     * Server-side checkout. dv downloads toVersion into the root's cache dir. A full patch holds
+     * every file there. An incremental patch holds what one compare of fromVersion to toVersion
+     * names; the per-commit change lists are not used, so a merge or a reset branch cannot leave a
+     * file out.
      */
+    @Override
     public void buildPatch(@NotNull VcsRoot root,
                            @Nullable String fromVersion,
                            @NotNull String toVersion,
                            @NotNull PatchBuilder builder,
                            @NotNull CheckoutRules checkoutRules) throws VcsException {
-        // Get the list of changes between versions
-        List<ModificationData> changes;
-        if (fromVersion == null) {
-            // Full checkout - get all files at toVersion
-            changes = Collections.emptyList();
-            buildFullPatch(root, toVersion, builder, checkoutRules);
-        } else {
-            // Incremental patch - get changes between fromVersion and toVersion
-            changes = collectChanges(root, fromVersion, toVersion, checkoutRules);
-            buildIncrementalPatch(root, changes, builder, checkoutRules);
+        if (toVersion.equals(fromVersion)) {
+            return;
         }
-    }
-
-    private void buildFullPatch(@NotNull VcsRoot root,
-                                 @NotNull String toVersion,
-                                 @NotNull PatchBuilder builder,
-                                 @NotNull CheckoutRules checkoutRules) throws VcsException {
-        // Checkout the version in the workspace and add all files
-        DiversionCommandExecutor executor = createExecutor(root);
-        executor.checkout(toVersion, true);
-
-        String workingDir = root.getProperty(DiversionSettings.WORKING_DIRECTORY);
-        if (workingDir == null || workingDir.trim().isEmpty()) {
-            throw new VcsException("Working directory is not configured");
-        }
-
-        File workDir = new File(workingDir);
-        addDirectoryToPatch(workDir, "", builder, checkoutRules);
-    }
-
-    private void addDirectoryToPatch(@NotNull File dir,
-                                      @NotNull String relativePath,
-                                      @NotNull PatchBuilder builder,
-                                      @NotNull CheckoutRules checkoutRules) throws VcsException {
-        File[] files = dir.listFiles();
-        if (files == null) return;
-
-        for (File file : files) {
-            // The workspace marker must not reach agents: dv run there would attach to the
-            // server's workspace.
-            if (file.getName().equalsIgnoreCase(DiversionSettings.WORKSPACE_MARKER)) continue;
-
-            String filePath = relativePath.isEmpty() ? file.getName() : relativePath + "/" + file.getName();
-
-            if (isSymbolicLink(file, filePath)) continue;
-
-            if (file.isDirectory()) {
-                addDirectoryToPatch(file, filePath, builder, checkoutRules);
+        serverCheckout.withCommit(root, checkoutRules, toVersion, dir -> {
+            PatchWriter writer = new PatchWriter(builder, checkoutRules, dir);
+            if (fromVersion == null) {
+                writer.writeAll(false);
+                return;
+            }
+            List<ApiChange> changes = compare(root, fromVersion, toVersion);
+            List<ChangeMapper.Edit> edits = ChangeMapper.edits(changes);
+            if (hasChangeWithoutTarget(changes)) {
+                // Back to an older commit, or over a branch reset: the compare then shows a move as
+                // a change of the agent's path only, with no target path. Like dv download, write
+                // every file, and remove the changed paths the target commit lacks.
+                writer.removeMissing(edits);
+                writer.writeAll(true);
             } else {
-                try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-                    // Create a relative File object for the patch (not the absolute file)
-                    File relativeFile = new File(filePath);
-                    builder.createBinaryFile(relativeFile, null, fis, file.length());
-                } catch (Exception e) {
-                    throw new VcsException("Failed to add file to patch: " + filePath, e);
-                }
+                writer.writeEdits(edits);
             }
-        }
+        });
     }
 
-    private void buildIncrementalPatch(@NotNull VcsRoot root,
-                                         @NotNull List<ModificationData> changes,
-                                         @NotNull PatchBuilder builder,
-                                         @NotNull CheckoutRules checkoutRules) throws VcsException {
-        DiversionCommandExecutor executor = createExecutor(root);
-        String workingDir = root.getProperty(DiversionSettings.WORKING_DIRECTORY);
-
-        // Process each modification - checkout once per commit, not once per file
-        for (ModificationData mod : changes) {
-            if (mod.getChanges().isEmpty()) {
-                continue;
-            }
-            executor.checkout(mod.getVersion(), true);
-
-            for (VcsChange change : mod.getChanges()) {
-                String filePath = change.getRelativeFileName();
-
-                switch (change.getType()) {
-                    case ADDED:
-                        File addedFile = new File(workingDir, filePath);
-                        if (!isReadableInside(new File(workingDir), addedFile, filePath)) {
-                            break;
-                        }
-                        if (!addedFile.isFile()) {
-                            LOG.warn("Diversion.buildIncrementalPatch: skipping non-file ADDED entry: " + filePath);
-                            break;
-                        }
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(addedFile)) {
-                            builder.createBinaryFile(new File(filePath), null, fis, addedFile.length());
-                        } catch (Exception e) {
-                            throw new VcsException("Failed to add file: " + filePath, e);
-                        }
-                        break;
-
-                    case REMOVED:
-                        try {
-                            builder.deleteFile(new File(filePath), true);
-                        } catch (Exception e) {
-                            throw new VcsException("Failed to delete file: " + filePath, e);
-                        }
-                        break;
-
-                    case CHANGED:
-                        File changedFile = new File(workingDir, filePath);
-                        if (!isReadableInside(new File(workingDir), changedFile, filePath)) {
-                            break;
-                        }
-                        if (!changedFile.isFile()) {
-                            LOG.warn("Diversion.buildIncrementalPatch: skipping non-file CHANGED entry: " + filePath);
-                            break;
-                        }
-                        try (java.io.FileInputStream fis = new java.io.FileInputStream(changedFile)) {
-                            builder.changeOrCreateBinaryFile(new File(filePath), null, fis, changedFile.length());
-                        } catch (Exception e) {
-                            throw new VcsException("Failed to change file: " + filePath, e);
-                        }
-                        break;
-                }
-            }
-        }
-    }
-
-    /**
-     * True for a symbolic link, which must not go into a patch: it can point anywhere on the
-     * server, for example at dv's credentials, and the patch would send that file to agents.
-     */
-    private static boolean isSymbolicLink(@NotNull File file, @NotNull String filePath) {
-        if (!Files.isSymbolicLink(file.toPath())) {
-            return false;
-        }
-        LOG.warn("Diversion.buildPatch: skipping symbolic link: " + filePath);
-        return true;
-    }
-
-    /**
-     * False when the file is outside the working directory or any folder on its path, or the
-     * file itself, is a symbolic link: a link can point at dv's credentials or anywhere on the
-     * server. A missing file returns true, so callers report it.
-     */
-    static boolean isReadableInside(@NotNull File workingDir, @NotNull File file, @NotNull String filePath) {
-        Path root = workingDir.toPath().toAbsolutePath().normalize();
-        Path target = file.toPath().toAbsolutePath().normalize();
-        if (!target.startsWith(root) || target.equals(root)) {
-            LOG.warn("Diversion.buildPatch: skipping file outside the working directory: " + filePath);
-            return false;
-        }
-        Path current = root;
-        for (Path segment : root.relativize(target)) {
-            current = current.resolve(segment);
-            if (Files.isSymbolicLink(current)) {
-                LOG.warn("Diversion.buildPatch: skipping " + filePath + ": " + root.relativize(current)
-                        + " is a symbolic link");
-                return false;
-            }
-            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+    /** A change that is not a deletion but names no path in the target commit. */
+    static boolean hasChangeWithoutTarget(@NotNull List<ApiChange> changes) {
+        for (ApiChange change : changes) {
+            if (change.status != ApiChange.DELETED && change.other == null) {
                 return true;
             }
         }
-        return true;
+        return false;
+    }
+
+    @NotNull
+    private List<ApiChange> compare(@NotNull VcsRoot root, @NotNull String fromVersion,
+                                    @NotNull String toVersion) throws VcsException {
+        List<ApiChange> changes = new ArrayList<>();
+        boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion, change -> {
+            // The edits are held in memory until the compare ends, so their number is capped.
+            if (changes.size() == MAX_PATCH_CHANGES) {
+                throw new VcsException("More than " + MAX_PATCH_CHANGES + " paths changed from " + fromVersion
+                        + " to " + toVersion + ", which is too many for one incremental patch. Run a clean"
+                        + " checkout of the build, or use agent-side checkout.");
+            }
+            changes.add(change);
+            return true;
+        });
+        // Polling only warns about this, so a token with path rules can still find commits. A
+        // patch without those files would give the agent an incomplete checkout.
+        if (restricted) {
+            throw new VcsException("The API token's user cannot read some files that changed from " + fromVersion
+                    + " to " + toVersion + ", so the patch would be incomplete. Use a token whose user can read"
+                    + " the whole repository.");
+        }
+        return changes;
     }
 
     @Nullable
     @Override
     public BuildPatchPolicy getBuildPatchPolicy() {
-        // Return this to enable server-side checkout via patch building
         return this;
     }
 
     @NotNull
     @Override
     public DiversionCollectChangesPolicy getCollectChangesPolicy() {
-        // Return separate policy instance, exactly like Git plugin does
         return new DiversionCollectChangesPolicy(this);
     }
 
     @Override
     public boolean isAgentSideCheckoutAvailable() {
-        // Agent-side checkout is the ONLY supported checkout mode
-        // Server-side checkout is not possible due to lack of diff support in Diversion CLI
         return true;
     }
 
     @Nullable
     @Override
     public VcsFileContentProvider getContentProvider() {
-        // Return provider that checks out revisions and reads files from workspace
         return new DiversionFileContentProvider(this);
     }
 
@@ -304,13 +162,10 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         return new LabelingSupport() {
             @NotNull
             @Override
-            public String label(@NotNull String label, @NotNull String version, @NotNull VcsRoot root, @NotNull CheckoutRules checkoutRules) throws VcsException {
-                // Sanitize label name (replace spaces and special chars with underscores)
+            public String label(@NotNull String label, @NotNull String version, @NotNull VcsRoot root,
+                                @NotNull CheckoutRules checkoutRules) throws VcsException {
                 String sanitizedLabel = label.trim().replace(' ', '_').replace('\t', '_').replace('\n', '_');
-
-                DiversionCommandExecutor executor = createExecutor(root);
-                executor.createTag(sanitizedLabel, version, null);
-
+                api(root).createTag(DiversionSettings.repoId(root), sanitizedLabel, version);
                 return sanitizedLabel;
             }
         };
@@ -318,16 +173,14 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
 
     @Override
     public boolean sourcesUpdatePossibleIfChangesNotFound(@NotNull VcsRoot root) {
-        // Return true to allow updates even when changes are not found
         return true;
     }
 
     @NotNull
     @Override
     public String describeVcsRoot(@NotNull VcsRoot root) {
-        String repoId = root.getProperty(DiversionSettings.REPOSITORY_ID);
-        String branch = root.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
-        return "Diversion repository: " + repoId + " (branch: " + branch + ")";
+        return "Diversion repository: " + root.getProperty(DiversionSettings.REPOSITORY_ID)
+                + " (branch: " + branchName(root) + ")";
     }
 
     @NotNull
@@ -335,7 +188,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
     public Map<String, String> getDefaultVcsProperties() {
         Map<String, String> defaults = new HashMap<>();
         defaults.put(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
-        defaults.put(DiversionSettings.DV_EXECUTABLE_PATH, DiversionSettings.DEFAULT_DV_EXECUTABLE);
+        defaults.put(DiversionSettings.DV_EXECUTABLE, DiversionSettings.DEFAULT_DV_EXECUTABLE);
         return defaults;
     }
 
@@ -345,96 +198,48 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         return new AbstractVcsPropertiesProcessor() {
             @Override
             public Collection<InvalidProperty> process(Map<String, String> properties) {
-                List<InvalidProperty> errors = new ArrayList<>();
-
-                // Validate repository ID
-                String repoId = properties.get(DiversionSettings.REPOSITORY_ID);
-                if (repoId == null || repoId.trim().isEmpty()) {
-                    errors.add(new InvalidProperty(DiversionSettings.REPOSITORY_ID,
-                            "Repository ID is required"));
-                } else if (!repoId.startsWith("dv.repo.")) {
-                    errors.add(new InvalidProperty(DiversionSettings.REPOSITORY_ID,
-                            "Repository ID must start with 'dv.repo.'"));
-                }
-
-                // Validate branch name
-                String branch = properties.get(DiversionSettings.BRANCH_NAME);
-                if (branch == null || branch.trim().isEmpty()) {
-                    errors.add(new InvalidProperty(DiversionSettings.BRANCH_NAME,
-                            "Branch name is required"));
-                }
-
-                // Validate executable path
-                String dvPath = properties.get(DiversionSettings.DV_EXECUTABLE_PATH);
-                if (dvPath == null || dvPath.trim().isEmpty()) {
-                    errors.add(new InvalidProperty(DiversionSettings.DV_EXECUTABLE_PATH,
-                            "Diversion executable path is required"));
-                }
-
-                // Change detection runs dv in this clone in both checkout modes.
-                String workingDir = properties.get(DiversionSettings.WORKING_DIRECTORY);
-                if (workingDir == null || workingDir.trim().isEmpty()) {
-                    errors.add(new InvalidProperty(DiversionSettings.WORKING_DIRECTORY,
-                            "Working directory is required: a dedicated clone of the repository on the TeamCity server"));
-                }
-
-                return errors;
+                return DiversionSettingsValidator.validate(properties);
             }
         };
     }
 
     @NotNull
+    @Override
     public String getVersionDisplayName(@NotNull String version, @NotNull VcsRoot root) throws VcsException {
-        // Display commit number and version
-        int commitNum = DiversionLogParser.extractCommitNumber(version);
-        return "Commit #" + commitNum + " (" + version + ")";
+        return "Commit #" + DiversionPaths.commitNumber(version) + " (" + version + ")";
     }
 
     @NotNull
+    @Override
     public Comparator<String> getVersionComparator() {
-        return new Comparator<String>() {
-            @Override
-            public int compare(String v1, String v2) {
-                try {
-                    int num1 = DiversionLogParser.extractCommitNumber(v1);
-                    int num2 = DiversionLogParser.extractCommitNumber(v2);
-                    return Integer.compare(num1, num2);
-                } catch (VcsException e) {
-                    return v1.compareTo(v2); // Fallback to string comparison
-                }
+        return (v1, v2) -> {
+            try {
+                return Long.compare(DiversionPaths.commitNumber(v1), DiversionPaths.commitNumber(v2));
+            } catch (VcsException e) {
+                return v1.compareTo(v2);
             }
         };
     }
 
+    /** TeamCity finds the "Test connection" button's code here; the default answers null. */
+    @NotNull
+    @Override
+    public TestConnectionSupport getTestConnectionSupport() {
+        return this;
+    }
+
+    /**
+     * The "Test connection" button. Reading the branch head checks the token, the repository ID
+     * and the branch name; a failure throws, and TeamCity shows its message.
+     */
     @Nullable
+    @Override
     public String testConnection(@NotNull VcsRoot root) throws VcsException {
-        try {
-            DiversionCommandExecutor executor = createExecutor(root);
-            executor.testConnection();
-            return null; // Success - return null
-        } catch (VcsException e) {
-            return "Connection test failed: " + e.getMessage();
-        }
+        return "Branch " + branchName(root) + " is at " + getCurrentVersion(root);
     }
 
-    // Helper method to create command executor; tests override it to fake dv
     @NotNull
-    DiversionCommandExecutor createExecutor(@NotNull VcsRoot root) {
-        String dvPath = root.getProperty(DiversionSettings.DV_EXECUTABLE_PATH,
-                DiversionSettings.DEFAULT_DV_EXECUTABLE);
-        String workingDir = root.getProperty(DiversionSettings.WORKING_DIRECTORY);
-
-        File workDir = null;
-        if (workingDir != null && !workingDir.trim().isEmpty()) {
-            workDir = new File(workingDir);
-        }
-
-        return new DiversionCommandExecutor(dvPath, workDir);
-    }
-
-    // Public helper method for DiversionCollectChangesPolicy
-    @NotNull
-    public DiversionCommandExecutor createExecutorForRoot(@NotNull VcsRoot root) {
-        return createExecutor(root);
+    private static String branchName(@NotNull VcsRoot root) {
+        return DiversionSettings.branchName(root.getProperty(DiversionSettings.BRANCH_NAME));
     }
 }

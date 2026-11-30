@@ -1,6 +1,11 @@
 package com.diversion.teamcity.agent;
 
-import jetbrains.buildServer.agent.*;
+import com.diversion.teamcity.common.DiversionSettings;
+import com.diversion.teamcity.common.DirCleaner;
+import com.diversion.teamcity.common.DvCheckout;
+import com.diversion.teamcity.common.DvCli;
+import jetbrains.buildServer.agent.AgentRunningBuild;
+import jetbrains.buildServer.agent.BuildProgressLogger;
 import jetbrains.buildServer.agent.vcs.AgentCheckoutAbility;
 import jetbrains.buildServer.agent.vcs.AgentVcsSupport;
 import jetbrains.buildServer.agent.vcs.UpdateByCheckoutRules2;
@@ -10,20 +15,41 @@ import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.VcsRoot;
 import org.jetbrains.annotations.NotNull;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * Agent-side VCS support for Diversion
- * Handles checkout directly on the build agent using dv CLI
- * Assumes 'dv login' has been run on the agent before use.
+ * Agent-side checkout: signs dv in with the VCS root's API token and downloads the build's
+ * commit into the checkout dir with {@code dv download}, like the Jenkins checkout step.
  */
 public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateByCheckoutRules2 {
+
+    /** Empties the checkout dir; tests replace it. */
+    interface DirEmptier {
+        void deleteContents(@NotNull Path dir) throws VcsException;
+    }
+
+    static final int UNREGISTER_DELETE_ATTEMPTS = 10;
+    private static final long UNREGISTER_DELETE_PAUSE_MILLIS = 1_000;
+
+    private final DvCheckout.Runner runner;
+    private final DirEmptier emptier;
+
+    public DiversionAgentVcsSupport() {
+        this(DvCheckout.PROCESS_RUNNER);
+    }
+
+    DiversionAgentVcsSupport(@NotNull DvCheckout.Runner runner) {
+        this(runner, DirCleaner::deleteContents);
+    }
+
+    DiversionAgentVcsSupport(@NotNull DvCheckout.Runner runner, @NotNull DirEmptier emptier) {
+        this.runner = runner;
+        this.emptier = emptier;
+    }
 
     @NotNull
     @Override
@@ -34,242 +60,132 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
     @NotNull
     @Override
     public String getName() {
-        return "diversion";  // Must match server-side getName()
+        return DiversionSettings.VCS_NAME;
     }
 
     @NotNull
     @Override
-    public AgentCheckoutAbility canCheckout(
-            @NotNull VcsRoot vcsRoot,
-            @NotNull CheckoutRules checkoutRules,
-            @NotNull AgentRunningBuild build) {
-
-        // Check if 'dv' command is available on the agent
-        if (!isDvCommandAvailable()) {
-            return AgentCheckoutAbility.noVcsClientOnAgent(
-                "Diversion (dv) command not found on agent. " +
-                "Please install Diversion CLI and ensure it's in PATH.");
+    public AgentCheckoutAbility canCheckout(@NotNull VcsRoot root, @NotNull CheckoutRules checkoutRules,
+                                            @NotNull AgentRunningBuild build) {
+        try {
+            DvCli.downloadPatterns(checkoutRules);
+        } catch (DvCli.UnsupportedRulesException e) {
+            return AgentCheckoutAbility.notSupportedCheckoutRules(e.getMessage());
         }
-
-        build.getBuildLogger().message("Diversion: Agent checkout is available");
+        if (DiversionSettings.trimToNull(root.getProperty(DiversionSettings.API_TOKEN)) == null) {
+            return AgentCheckoutAbility.canNotCheckout("The VCS root has no Diversion API token.");
+        }
+        String dv = DiversionSettings.dvExecutable(root);
+        if (!canRun(dv)) {
+            return AgentCheckoutAbility.noVcsClientOnAgent("Cannot run the Diversion CLI (" + dv + ") on this agent."
+                    + " Install it, or set the Diversion executable of the VCS root.");
+        }
         return AgentCheckoutAbility.canCheckout();
     }
 
-    public void updateSources(
-            @NotNull VcsRoot root,
-            @NotNull CheckoutRules checkoutRules,
-            @NotNull String toVersion,
-            @NotNull File checkoutDirectory,
-            @NotNull AgentRunningBuild build,
-            boolean cleanCheckout) throws VcsException {
+    @Override
+    public void updateSources(@NotNull VcsRoot root, @NotNull CheckoutRules checkoutRules, @NotNull String toVersion,
+                              @NotNull File checkoutDirectory, @NotNull AgentRunningBuild build,
+                              boolean cleanCheckout) throws VcsException {
+        String repoId = DiversionSettings.repoId(root);
+        String token = DiversionSettings.token(root);
+        List<String> patterns;
+        try {
+            patterns = DvCli.downloadPatterns(checkoutRules);
+        } catch (DvCli.UnsupportedRulesException e) {
+            throw new VcsException(e.getMessage());
+        }
+        // A second guard: TeamCity then hides the token in every later line of this build's log.
+        build.getPasswordReplacer().addPassword(token);
 
         BuildProgressLogger logger = build.getBuildLogger();
-        logger.message("Diversion: Updating sources to " + toVersion);
-
-        // Get VCS root properties
-        String repoId = root.getProperty("repositoryId");
-        String branch = root.getProperty("branchName");
-
-        if (repoId == null || repoId.trim().isEmpty()) {
-            throw new VcsException("Repository ID not configured in VCS root");
+        logger.message("Diversion: downloading " + toVersion + " of " + repoId + " into "
+                + checkoutDirectory.getAbsolutePath());
+        if (!checkoutRules.getExcludeRules().isEmpty()) {
+            logger.message("Diversion: the checkout rules exclude some files, but dv downloads them too.");
         }
-
-        logger.message("Diversion: Repository ID: " + repoId);
-        logger.message("Diversion: Branch: " + branch);
-        logger.message("Diversion: Target version: " + toVersion);
-        logger.message("Diversion: Checkout directory: " + checkoutDirectory.getAbsolutePath());
-        logger.message("Diversion: Clean checkout: " + cleanCheckout);
-
-        // The workspace marker is ".diversion". It was ".dv" here, which never matches, so
-        // every non-clean build fell through to the re-clone path and failed: the running
-        // agent holds ".diversion" open, the delete fails, and cloning into the surviving
-        // directory exits 3.
-        File dvDir = new File(checkoutDirectory, ".diversion");
-        boolean workspaceExists = dvDir.exists() && dvDir.isDirectory();
-
-        if (cleanCheckout) {
-            // Clean checkout explicitly requested
-            logger.message("Diversion: Clean checkout requested - removing existing workspace");
-
-            // Clean directory if it exists
-            if (checkoutDirectory.exists()) {
-                // The registration lives in the agent's own config keyed by path, so it
-                // outlives ".diversion" on disk: the agent keeps watching the directory and
-                // the delete fails even when the directory is empty. Always try to release
-                // it, and do not treat "nothing registered here" as an error.
-                try {
-                    logger.message("Diversion: Releasing any workspace registered at the checkout directory");
-                    runDvCommand(checkoutDirectory, logger, "unregister", "-f");
-                } catch (VcsException e) {
-                    logger.message("Diversion: Nothing to unregister here, continuing");
-                }
-
-                logger.message("Diversion: Cleaning existing directory");
-                deleteDirectory(checkoutDirectory, logger);
-
-                // The watch handle is released asynchronously, so a delete immediately after
-                // unregister can still lose the race. Give it a moment and retry.
-                for (int attempt = 0; attempt < 3 && checkoutDirectory.exists(); attempt++) {
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                    logger.message("Diversion: Directory still present, retrying delete");
-                    deleteDirectory(checkoutDirectory, logger);
-                }
-            }
-
-            // deleteDirectory only warns on failure. Cloning into a directory that survived
-            // it fails with exit code 3 and, because TeamCity forces a clean checkout after a
-            // failed checkout, wedges the build configuration. Stop here with a real reason.
-            if (checkoutDirectory.exists()) {
-                throw new VcsException(
-                    "Failed to remove checkout directory " + checkoutDirectory.getAbsolutePath()
-                    + " for clean checkout. Something still holds files in it open.");
-            }
-
-            // Ensure parent directory exists
-            File parentDir = checkoutDirectory.getParentFile();
-            if (parentDir != null && !parentDir.exists()) {
-                logger.message("Diversion: Creating parent directory: " + parentDir.getAbsolutePath());
-                parentDir.mkdirs();
-            }
-
-            // Clone repository
-            logger.message("Diversion: Cloning repository to " + checkoutDirectory.getName());
-            runDvCommand(parentDir, logger,
-                "clone", repoId, checkoutDirectory.getName(), "--new-workspace");
-
-        } else if (!workspaceExists) {
-            // First time checkout - workspace doesn't exist yet
-            logger.message("Diversion: First time checkout - initializing workspace");
-
-            // Clean directory if it exists (TeamCity may have created it but it's not a valid workspace)
-            if (checkoutDirectory.exists()) {
-                logger.message("Diversion: Cleaning existing non-workspace directory");
-                deleteDirectory(checkoutDirectory, logger);
-            }
-
-            // Ensure parent directory exists
-            File parentDir = checkoutDirectory.getParentFile();
-            if (parentDir != null && !parentDir.exists()) {
-                logger.message("Diversion: Creating parent directory: " + parentDir.getAbsolutePath());
-                parentDir.mkdirs();
-            }
-
-            // Clone repository
-            logger.message("Diversion: Cloning repository to " + checkoutDirectory.getName());
-            runDvCommand(parentDir, logger,
-                "clone", repoId, checkoutDirectory.getName(), "--new-workspace");
-
-        } else {
-            // Incremental update - workspace already exists
-            logger.message("Diversion: Incremental update - reusing existing workspace");
+        String dv = DiversionSettings.dvExecutable(root);
+        boolean oldWorkspace = isOldWorkspace(checkoutDirectory);
+        if (oldWorkspace) {
+            // Earlier versions of this plugin ran "dv clone" here. The dv agent keeps syncing a
+            // registered workspace, and would record the download as local changes.
+            logger.message("Diversion: the checkout dir is a Diversion workspace from an earlier plugin version."
+                    + " Unregistering it and downloading again.");
+            unregister(dv, checkoutDirectory, logger);
         }
-
-        // Checkout specific commit
-        logger.message("Diversion: Checking out version " + toVersion);
-        runDvCommand(checkoutDirectory, logger,
-            "checkout", toVersion, "--discard-changes");
-
-        logger.message("Diversion: Checkout completed successfully");
+        boolean repair = cleanCheckout || oldWorkspace;
+        if (repair) {
+            logger.message("Diversion: deleting the contents of the checkout dir");
+            if (oldWorkspace) {
+                deleteAfterUnregister(checkoutDirectory.toPath(), logger);
+            } else {
+                emptier.deleteContents(checkoutDirectory.toPath());
+            }
+        }
+        // --repair makes dv check every file again instead of trusting its record of the last run.
+        DvCheckout.signInAndDownload(runner, dv, token,
+                DiversionSettings.trimToNull(root.getProperty(DiversionSettings.SERVER_ADDRESS)),
+                checkoutDirectory, repoId, toVersion, patterns, repair, false,
+                line -> logger.message("  " + line));
+        logger.message("Diversion: checkout of " + toVersion + " is complete");
     }
 
-    /**
-     * Check if dv command is available
-     */
-    private boolean isDvCommandAvailable() {
+    private boolean canRun(@NotNull String dv) {
         try {
-            ProcessBuilder pb = new ProcessBuilder("dv", "--help");
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-
-            // Consume output
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                while (reader.readLine() != null) {
-                    // Just consume the output
-                }
-            }
-
-            int exitCode = process.waitFor();
-            return exitCode == 0;
-        } catch (Exception e) {
+            runner.run(Arrays.asList(dv, "--help"), new File("."), Collections.<String, String>emptyMap(),
+                    Collections.<String>emptyList(), line -> { }, "run dv");
+            return true;
+        } catch (VcsException e) {
             return false;
         }
     }
 
     /**
-     * Run a dv command
+     * True when the dir holds a workspace that "dv clone" made: its ".diversion" folder has a
+     * "dv.ws.*" config file. "dv download" also makes ".diversion", but only for temp files.
      */
-    private void runDvCommand(File workingDir, BuildProgressLogger logger,
-                              String... args) throws VcsException {
-        try {
-            // Build command
-            List<String> command = new ArrayList<>();
-            command.add("dv");
-            command.addAll(Arrays.asList(args));
-
-            logger.message("Diversion: Running: " + String.join(" ", command));
-            if (workingDir != null) {
-                logger.message("Diversion: Working directory: " + workingDir.getAbsolutePath());
+    static boolean isOldWorkspace(@NotNull File checkoutDirectory) {
+        File[] entries = new File(checkoutDirectory, ".diversion").listFiles();
+        if (entries == null) {
+            return false;
+        }
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (name.startsWith("dv.ws.") && !name.endsWith(".db")) {
+                return true;
             }
+        }
+        return false;
+    }
 
-            ProcessBuilder pb = new ProcessBuilder(command);
-            if (workingDir != null) {
-                pb.directory(workingDir);
-            }
-            pb.redirectErrorStream(true);
-
-            Process process = pb.start();
-
-            DvOutputFilter output = new DvOutputFilter(System::currentTimeMillis);
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (output.accept(line)) {
-                        logger.message("  " + line);
-                    }
+    /** After "dv unregister", the dv agent on Windows can release its file handles a moment later. */
+    private void deleteAfterUnregister(@NotNull Path dir, @NotNull BuildProgressLogger logger) throws VcsException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                emptier.deleteContents(dir);
+                return;
+            } catch (VcsException e) {
+                if (attempt == UNREGISTER_DELETE_ATTEMPTS) {
+                    throw e;
                 }
+                logger.message("Diversion: the checkout dir is still in use, trying again: " + e.getMessage());
             }
-
-            int exitCode = process.waitFor();
-            if (exitCode != 0) {
-                throw new VcsException("Diversion command failed with exit code " + exitCode +
-                    "\nLast output lines:\n" + output.lastLines());
+            try {
+                Thread.sleep(UNREGISTER_DELETE_PAUSE_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new VcsException("Stopped while waiting to delete the old workspace in " + dir);
             }
-
-        } catch (Exception e) {
-            if (e instanceof VcsException) {
-                throw (VcsException) e;
-            }
-            throw new VcsException("Failed to run Diversion command", e);
         }
     }
 
-    /**
-     * Recursively delete a directory
-     */
-    private void deleteDirectory(File directory, BuildProgressLogger logger) {
-        if (directory.exists()) {
-            File[] files = directory.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (file.isDirectory()) {
-                        deleteDirectory(file, logger);
-                    } else {
-                        if (!file.delete()) {
-                            logger.warning("Failed to delete file: " + file.getAbsolutePath());
-                        }
-                    }
-                }
-            }
-            if (!directory.delete()) {
-                logger.warning("Failed to delete directory: " + directory.getAbsolutePath());
-            }
+    /** Best effort: when it fails, the delete that follows still clears the dir. */
+    private void unregister(@NotNull String dv, @NotNull File checkoutDirectory, @NotNull BuildProgressLogger logger) {
+        try {
+            runner.run(Arrays.asList(dv, "unregister", "-f"), checkoutDirectory, Collections.<String, String>emptyMap(),
+                    Collections.<String>emptyList(), line -> logger.message("  " + line), "unregister the old workspace");
+        } catch (VcsException e) {
+            logger.warning("Diversion: could not unregister the old workspace: " + e.getMessage());
         }
     }
 }

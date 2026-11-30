@@ -3,4 +3,5 @@
 
 <beans default-autowire="constructor">
     <bean id="diversionVcsSupport" class="com.diversion.teamcity.DiversionVcsSupport"/>
+    <bean id="diversionWebhookController" class="com.diversion.teamcity.DiversionWebhookController"/>
 </beans>

@@ -1,4 +1,4 @@
-package com.diversion.teamcity.agent;
+package com.diversion.teamcity.common;
 
 import org.junit.Test;
 
