@@ -15,13 +15,8 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * Agent-side VCS support for Diversion
@@ -29,17 +24,6 @@ import java.util.regex.Pattern;
  * Assumes 'dv login' has been run on the agent before use.
  */
 public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateByCheckoutRules2 {
-
-    private static final long PROGRESS_LOG_INTERVAL_MILLIS = 30_000;
-    private static final int MAX_REPORTED_LINES = 50;
-
-    // The lines dv prints while it waits for a sync; each one is reprinted on every refresh.
-    private static final String[] PROGRESS_PREFIXES = {
-            "Sync in progress", "Local workspace is syncing", "Inbound changes", "Outbound changes",
-            "Queued filesystem events", "Currently syncing", "Downloading ", "Uploading "
-    };
-    private static final Pattern TERMINAL_CODES = Pattern.compile("\u001B\\[[0-9;]*[A-Za-z]");
-    private static final Pattern ACTIVE_TRANSFERS = Pattern.compile("^\\d+ active blob transfers");
 
     @NotNull
     @Override
@@ -217,18 +201,6 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         }
     }
 
-    /** The kind of a dv progress line, or null when the line is not progress. */
-    static String progressKind(String line) {
-        // dv starts some progress lines with a terminal "clear line" code.
-        String trimmed = TERMINAL_CODES.matcher(line).replaceAll("").trim();
-        for (String prefix : PROGRESS_PREFIXES) {
-            if (trimmed.startsWith(prefix)) {
-                return prefix;
-            }
-        }
-        return ACTIVE_TRANSFERS.matcher(trimmed).find() ? "active blob transfers" : null;
-    }
-
     /**
      * Run a dv command
      */
@@ -253,35 +225,21 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
             Process process = pb.start();
 
-            // Stream output to build log. Without a terminal, dv reprints its sync progress block
-            // every 200 ms, so each kind of progress line is logged at most once per interval.
-            Deque<String> lastLines = new ArrayDeque<>();
-            Map<String, Long> lastLoggedMillis = new HashMap<>();
+            DvOutputFilter output = new DvOutputFilter(System::currentTimeMillis);
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    lastLines.addLast(line);
-                    if (lastLines.size() > MAX_REPORTED_LINES) {
-                        lastLines.removeFirst();
+                    if (output.accept(line)) {
+                        logger.message("  " + line);
                     }
-                    String progressKind = progressKind(line);
-                    if (progressKind != null) {
-                        long now = System.currentTimeMillis();
-                        Long last = lastLoggedMillis.get(progressKind);
-                        if (last != null && now - last < PROGRESS_LOG_INTERVAL_MILLIS) {
-                            continue;
-                        }
-                        lastLoggedMillis.put(progressKind, now);
-                    }
-                    logger.message("  " + line);
                 }
             }
 
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 throw new VcsException("Diversion command failed with exit code " + exitCode +
-                    "\nLast output lines:\n" + String.join("\n", lastLines));
+                    "\nLast output lines:\n" + output.lastLines());
             }
 
         } catch (Exception e) {
