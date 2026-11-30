@@ -100,6 +100,28 @@ public class DiversionAgentVcsSupportTest {
     }
 
     @Test
+    public void theDeleteAfterUnregisterIsTriedAgainWhileTheDirIsInUse() throws Exception {
+        File checkout = temp.newFolder("checkout");
+        File config = new File(checkout, ".diversion/dv.ws.1234");
+        assertTrue(config.getParentFile().mkdirs());
+        Files.write(config.toPath(), new byte[]{1});
+        int[] attempts = {0};
+        DiversionAgentVcsSupport.DirEmptier busyTwice = dir -> {
+            if (++attempts[0] <= 2) {
+                throw new VcsException("file in use");
+            }
+            com.diversion.teamcity.common.DirCleaner.deleteContents(dir);
+        };
+
+        new DiversionAgentVcsSupport(runner, busyTwice).updateSources(root(), CheckoutRules.DEFAULT, "dv.commit.12",
+                checkout, build(), false);
+
+        assertEquals(3, attempts[0]);
+        assertFalse(config.exists());
+        assertTrue(commands.get(2).contains("--repair"));
+    }
+
+    @Test
     public void aFailedUnregisterStillCleansAndDownloads() throws Exception {
         File checkout = temp.newFolder("checkout");
         File config = new File(checkout, ".diversion/dv.ws.1234");

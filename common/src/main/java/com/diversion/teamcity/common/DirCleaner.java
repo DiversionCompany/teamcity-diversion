@@ -4,6 +4,7 @@ import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -94,18 +95,25 @@ public final class DirCleaner {
         }
     }
 
-    /** Windows refuses to delete a read-only file, and git clones in a build leave many. */
     static void deleteEntry(@NotNull Path path) throws IOException {
-        DosFileAttributeView dos = Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (dos != null) {
-            try {
-                if (dos.readAttributes().isReadOnly()) {
-                    dos.setReadOnly(false);
-                }
-            } catch (IOException | UnsupportedOperationException e) {
-                // Not a disk with DOS attributes; the delete below reports a real problem.
+        try {
+            Files.delete(path);
+        } catch (AccessDeniedException e) {
+            // Windows refuses to delete a read-only file, and git clones in a build leave many.
+            DosFileAttributeView dos = Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (dos == null || !isReadOnly(dos)) {
+                throw e;
             }
+            dos.setReadOnly(false);
+            Files.delete(path);
         }
-        Files.delete(path);
+    }
+
+    private static boolean isReadOnly(@NotNull DosFileAttributeView dos) {
+        try {
+            return dos.readAttributes().isReadOnly();
+        } catch (IOException | UnsupportedOperationException e) {
+            return false;
+        }
     }
 }

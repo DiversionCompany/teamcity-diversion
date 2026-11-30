@@ -16,6 +16,7 @@ import jetbrains.buildServer.vcs.VcsRoot;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -26,14 +27,28 @@ import java.util.List;
  */
 public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateByCheckoutRules2 {
 
+    /** Empties the checkout dir; tests replace it. */
+    interface DirEmptier {
+        void deleteContents(@NotNull Path dir) throws VcsException;
+    }
+
+    static final int UNREGISTER_DELETE_ATTEMPTS = 10;
+    private static final long UNREGISTER_DELETE_PAUSE_MILLIS = 1_000;
+
     private final DvCheckout.Runner runner;
+    private final DirEmptier emptier;
 
     public DiversionAgentVcsSupport() {
         this(DvCheckout.PROCESS_RUNNER);
     }
 
     DiversionAgentVcsSupport(@NotNull DvCheckout.Runner runner) {
+        this(runner, DirCleaner::deleteContents);
+    }
+
+    DiversionAgentVcsSupport(@NotNull DvCheckout.Runner runner, @NotNull DirEmptier emptier) {
         this.runner = runner;
+        this.emptier = emptier;
     }
 
     @NotNull
@@ -101,7 +116,11 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
         boolean repair = cleanCheckout || oldWorkspace;
         if (repair) {
             logger.message("Diversion: deleting the contents of the checkout dir");
-            DirCleaner.deleteContents(checkoutDirectory.toPath());
+            if (oldWorkspace) {
+                deleteAfterUnregister(checkoutDirectory.toPath(), logger);
+            } else {
+                emptier.deleteContents(checkoutDirectory.toPath());
+            }
         }
         // --repair makes dv check every file again instead of trusting its record of the last run.
         DvCheckout.signInAndDownload(runner, dv, token,
@@ -137,6 +156,27 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
             }
         }
         return false;
+    }
+
+    /** After "dv unregister", the dv agent on Windows can release its file handles a moment later. */
+    private void deleteAfterUnregister(@NotNull Path dir, @NotNull BuildProgressLogger logger) throws VcsException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                emptier.deleteContents(dir);
+                return;
+            } catch (VcsException e) {
+                if (attempt == UNREGISTER_DELETE_ATTEMPTS) {
+                    throw e;
+                }
+                logger.message("Diversion: the checkout dir is still in use, trying again: " + e.getMessage());
+            }
+            try {
+                Thread.sleep(UNREGISTER_DELETE_PAUSE_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new VcsException("Stopped while waiting to delete the old workspace in " + dir);
+            }
+        }
     }
 
     /** Best effort: when it fails, the delete that follows still clears the dir. */
