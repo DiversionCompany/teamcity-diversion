@@ -70,6 +70,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - Each commit's files come from the API's compare of the commit with its first parent, like `dv show --name-status`. A rename is a removal plus an addition. Folders are left out of the list.
 - One check lists at most 1,000 new commits, and stops after the commit that reaches 200,000 changed paths. Older commits are then left out, and the server log says so.
 - When the token's user cannot read some files, TeamCity does not list them, and the server log says so. This does not fail the check, so a token with path rules can still find new commits.
+- When the file list of one commit takes too long to read, TeamCity lists that commit without files and the server log says so, so the next checks move on.
 - An API error, such as 429 (too many requests), fails the check, and TeamCity tries again at the next check.
 
 ### Agent-side checkout
@@ -89,6 +90,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - A full patch holds every file of that dir. An incremental patch holds what the API's compare of the agent's commit with the new commit names.
 - An incremental patch fails when the token's user cannot read some changed files, because the agent would get an incomplete checkout. It also fails when more than 200,000 paths changed; run a clean checkout (a full patch) or use agent-side checkout then.
 - The cache dir holds a full copy of the downloaded paths. For a very large repository, use agent-side checkout.
+- A download that did not end well, or a dir that was partly deleted, makes the next download check every file again (`--repair`).
 - A cache dir that no checkout used for 14 days is deleted, for example after its VCS root was deleted or its checkout rules changed. The check runs at the end of each server-side checkout, and never deletes a dir that a checkout is using.
 
 ### Logs and stopping
@@ -98,7 +100,8 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 
 ## Security
 
-- **Webhook URL:** it needs no TeamCity sign-in, because Diversion cannot sign in. TeamCity reads a request's body (at most 1 MB) only when the request has the signature headers and a timestamp at most 5 minutes from the TeamCity clock. It parses the body only after the signature matches the webhook secret of a VCS root. A request that fails one of these checks gets a 401. An event checks only the VCS roots whose secret signed it and whose repository and branch it names.
+- **Webhook URL:** it needs no TeamCity sign-in, because Diversion cannot sign in. TeamCity reads a request's body only when the request has the signature headers and a timestamp at most 5 minutes from the TeamCity clock; otherwise it answers 401. A body over 1 MB gets 413. TeamCity parses the body only after the signature matches the webhook secret of a VCS root, and answers 401 when none matches.
+- **What an event checks:** only the VCS roots whose secret signed it, whose repository it names, and whose branch it names. An event without a branch name checks every root of the repository that the secret signed.
 - **Repeated requests:** a request sent again makes one more check for changes, while it is less than 5 minutes old. A check builds nothing that polling would not build.
 - **Who can edit the VCS root:** a user who can edit it can change the API URL, so TeamCity sends the token there, and the Diversion executable, so the server and the agents run that program. Give edit rights on projects with Diversion VCS roots only to trusted users.
 - **Sign-in on the agent and the server:** `dv authenticate` signs the OS user in, and the sign-in stays. Every later job of that OS user can run `dv` as the token's user. Run builds of different trust levels on agents with different OS users.
@@ -107,9 +110,11 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 
 ## Limits of this version
 
+- dv keeps a small record of each download dir in its own data dir (`download-state/<hash>`). Deleting a cache dir does not delete that record, and dv has no command to delete it.
+
 - Each VCS root follows one branch.
 - The webhook needs one VCS root per repository and branch with the secret set; there is no server-wide webhook setting.
-- A commit with more than 100,000 changed paths lists only the first 100,000 in TeamCity. Patches are not affected.
+- A commit with more than 100,000 changed paths lists only the first 100,000 in TeamCity. TeamCity then does not know whether the token's user can read every file of that commit. Patches are not affected.
 
 ## Development
 
