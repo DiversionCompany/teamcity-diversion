@@ -61,7 +61,11 @@ final class WebhookSignature {
             return false;
         }
         try {
-            return Math.abs(nowSeconds - Long.parseLong(timestamp.trim())) <= TOLERANCE_SECONDS;
+            long sent = Long.parseLong(timestamp.trim());
+            // Bounds without subtracting the two values: a huge timestamp would overflow.
+            long earliest = nowSeconds < Long.MIN_VALUE + TOLERANCE_SECONDS ? Long.MIN_VALUE : nowSeconds - TOLERANCE_SECONDS;
+            long latest = nowSeconds > Long.MAX_VALUE - TOLERANCE_SECONDS ? Long.MAX_VALUE : nowSeconds + TOLERANCE_SECONDS;
+            return sent >= earliest && sent <= latest;
         } catch (NumberFormatException e) {
             return false;
         }

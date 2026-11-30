@@ -50,6 +50,19 @@ public class WebhookSignatureTest {
     }
 
     @Test
+    public void aTimestampThatWouldOverflowIsNotFresh() {
+        // now - (now + Long.MIN_VALUE) overflows to Long.MIN_VALUE, and Math.abs of that is negative.
+        assertFalse(WebhookSignature.isFresh(Long.toString(NOW + Long.MIN_VALUE), NOW));
+        assertFalse(WebhookSignature.isFresh(Long.toString(Long.MAX_VALUE), NOW));
+        assertFalse(WebhookSignature.isFresh(Long.toString(Long.MIN_VALUE), NOW));
+        assertTrue(WebhookSignature.isFresh(Long.toString(NOW - WebhookSignature.TOLERANCE_SECONDS), NOW));
+        assertTrue(WebhookSignature.isFresh(Long.toString(NOW + WebhookSignature.TOLERANCE_SECONDS), NOW));
+        assertFalse(WebhookSignature.isFresh(Long.toString(NOW + WebhookSignature.TOLERANCE_SECONDS + 1), NOW));
+        assertTrue(WebhookSignature.isFresh(Long.toString(Long.MAX_VALUE), Long.MAX_VALUE));
+        assertTrue(WebhookSignature.isFresh(Long.toString(Long.MIN_VALUE), Long.MIN_VALUE));
+    }
+
+    @Test
     public void wellFormedSecretsDecodeToAKey() {
         assertTrue(WebhookSignature.isWellFormedSecret(SECRET));
         assertTrue(WebhookSignature.isWellFormedSecret(SECRET.substring("whsec_".length())));
