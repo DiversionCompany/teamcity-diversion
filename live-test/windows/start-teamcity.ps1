@@ -116,7 +116,7 @@ $root = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{
 if ($root.vcsName -ne 'diversion') { throw "The server did not make a VCS root of type 'diversion'" }
 # TEMP diagnostic: does REST refuse an unknown VCS type?
 try {
-    $bad = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{ id = 'Phase1Check_Bad'; name = 'Phase1Check_Bad'; vcsName = 'nosuchvcs'; project = @{ id = 'Phase1Check' } }
+    $bad = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{ id = 'Phase1Check_Bad'; name = 'Phase1Check_Bad'; vcsName = 'nosuchvcs'; project = @{ id = 'Phase1Check' }; properties = @{ property = @(@{ name = 'x'; value = 'y' }) } }
     Write-Output "DIAG: REST accepted an unknown VCS type: $($bad.vcsName)"
 } catch {
     Write-Output "DIAG: REST refused an unknown VCS type: $_"
