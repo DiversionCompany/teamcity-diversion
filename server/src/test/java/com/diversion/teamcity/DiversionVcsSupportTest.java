@@ -150,6 +150,24 @@ public class DiversionVcsSupportTest {
     }
 
     @Test
+    public void aForwardPatchOverABranchResetWritesEveryFile() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        File cache = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
+        write(new File(cache, "A.txt"));
+        markComplete(cache);
+        // The branch was reset under the agent's commit 4; the compare to 9 shows a move as a
+        // change of the agent's path only.
+        ApiChange onlyAgentSide = new ApiChange(ApiChange.MODIFIED, new ApiChange.Entry("B.txt", null, 33188), null);
+        FakeApi api = new FakeApi().compare("dv.commit.4", "dv.commit.9", onlyAgentSide);
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+
+        FakeVcsSupport.create(api, checkout).buildPatch(root, "dv.commit.4", "dv.commit.9", builder, CheckoutRules.DEFAULT);
+
+        assertEquals(Arrays.asList("delete B.txt", "change A.txt mode=null = A.txt"), builder.calls);
+    }
+
+    @Test
     public void aPatchToTheSameCommitIsEmpty() throws Exception {
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
         FakeVcsSupport.create(new FakeApi(), null).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",

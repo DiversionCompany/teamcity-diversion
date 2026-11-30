@@ -196,6 +196,33 @@ public class PatchWriterTest {
         assertEquals(Arrays.asList("delete gone.txt", "delete newer-only.txt"), builder.calls);
     }
 
+    @Test
+    public void removeMissingAlsoRemovesAnEntryWhoseTypeChanges() throws Exception {
+        File dir = temp.newFolder("download");
+        write(new File(dir, "was-folder"));
+        assertTrue(new File(dir, "was-file").mkdirs());
+        ApiChange folderToFile = new ApiChange(ApiChange.MODIFIED, new ApiChange.Entry("was-folder", null, ApiChange.MODE_TREE),
+                new ApiChange.Entry("was-folder", null, 33188));
+        ApiChange fileToFolder = new ApiChange(ApiChange.MODIFIED, new ApiChange.Entry("was-file", null, 33188),
+                new ApiChange.Entry("was-file", null, ApiChange.MODE_TREE));
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir)
+                .removeMissing(ChangeMapper.edits(Arrays.asList(folderToFile, fileToFolder)));
+
+        assertEquals(Arrays.asList("delete dir was-folder", "delete was-file"), builder.calls);
+    }
+
+    @Test
+    public void removeMissingSkipsAPathThatIsNotValidHere() throws Exception {
+        File dir = temp.newFolder("download");
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir).removeMissing(Arrays.asList(
+                new ChangeMapper.Edit(ChangeMapper.Kind.REMOVE, "bad\0name", 33188),
+                new ChangeMapper.Edit(ChangeMapper.Kind.REMOVE, "gone.txt", 33188)));
+        assertEquals(Collections.singletonList("delete gone.txt"), builder.calls);
+    }
+
     static void assumeSymlinks() {
         Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
     }

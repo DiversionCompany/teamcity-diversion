@@ -83,20 +83,35 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
             PatchWriter writer = new PatchWriter(builder, checkoutRules, dir);
             if (fromVersion == null) {
                 writer.writeAll(false);
-            } else if (DiversionPaths.commitNumber(fromVersion) > DiversionPaths.commitNumber(toVersion)) {
-                // Back to an older commit: the compare then shows a move as a change of the newer
-                // path only. Write every file, and remove the changed paths the older commit lacks.
-                writer.removeMissing(compareEdits(root, fromVersion, toVersion));
+                return;
+            }
+            List<ApiChange> changes = compare(root, fromVersion, toVersion);
+            List<ChangeMapper.Edit> edits = ChangeMapper.edits(changes);
+            if (hasChangeWithoutTarget(changes)) {
+                // Back to an older commit, or over a branch reset: the compare then shows a move as
+                // a change of the agent's path only, with no target path. Like dv download, write
+                // every file, and remove the changed paths the target commit lacks.
+                writer.removeMissing(edits);
                 writer.writeAll(true);
             } else {
-                writer.writeEdits(compareEdits(root, fromVersion, toVersion));
+                writer.writeEdits(edits);
             }
         });
     }
 
+    /** A change that is not a deletion but names no path in the target commit. */
+    static boolean hasChangeWithoutTarget(@NotNull List<ApiChange> changes) {
+        for (ApiChange change : changes) {
+            if (change.status != ApiChange.DELETED && change.other == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @NotNull
-    private List<ChangeMapper.Edit> compareEdits(@NotNull VcsRoot root, @NotNull String fromVersion,
-                                                 @NotNull String toVersion) throws VcsException {
+    private List<ApiChange> compare(@NotNull VcsRoot root, @NotNull String fromVersion,
+                                    @NotNull String toVersion) throws VcsException {
         List<ApiChange> changes = new ArrayList<>();
         boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion, change -> {
             // The edits are held in memory until the compare ends, so their number is capped.
@@ -115,7 +130,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                     + " to " + toVersion + ", so the patch would be incomplete. Use a token whose user can read"
                     + " the whole repository.");
         }
-        return ChangeMapper.edits(changes);
+        return changes;
     }
 
     @Nullable

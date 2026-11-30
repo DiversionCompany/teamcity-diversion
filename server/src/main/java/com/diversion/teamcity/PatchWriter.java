@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
@@ -84,7 +85,9 @@ final class PatchWriter {
                 String path = relative(root, file);
                 String target = DiversionPaths.isSafeRelativePath(path) ? rules.map(path) : null;
                 if (!isEmptyTarget(target)) {
-                    try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                    // The walk does not follow links, so opening normally is safe, and Windows reads a
+                    // deduplicated file through its filter.
+                    try (InputStream in = Files.newInputStream(file)) {
                         // No file mode: TeamCity would read the path as a mode.
                         if (replace) {
                             builder.changeOrCreateBinaryFile(new File(target), null, in, attrs.size());
@@ -112,10 +115,27 @@ final class PatchWriter {
     /** Removes each edited path that the dir does not have, so files of a newer commit go away. */
     void removeMissing(@NotNull List<ChangeMapper.Edit> edits) throws VcsException {
         for (ChangeMapper.Edit edit : edits) {
-            if (!Files.exists(new File(dir, edit.path).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            Path path;
+            try {
+                path = new File(dir, edit.path).toPath();
+            } catch (InvalidPathException e) {
+                LOG.warn("Diversion: skipping " + edit.path + ", which is not a valid path on this server");
+                continue;
+            }
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) || changesType(edit, path)) {
                 remove(edit);
             }
         }
+    }
+
+    /**
+     * True when the agent has a folder where the target commit has a file, or the other way
+     * around: the old entry must go before writeAll writes the new one. Only removals and changes
+     * describe the agent's side.
+     */
+    private static boolean changesType(@NotNull ChangeMapper.Edit edit, @NotNull Path path) {
+        return edit.kind != ChangeMapper.Kind.ADD
+                && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) != edit.folder;
     }
 
     private void remove(@NotNull ChangeMapper.Edit edit) throws VcsException {
@@ -158,7 +178,8 @@ final class PatchWriter {
                 LOG.warn("Diversion: skipping " + edit.path + ", which is not a regular file");
                 return;
             }
-            try (InputStream in = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            // isReadableInside found no link on the path, so open normally (see writeAll).
+            try (InputStream in = Files.newInputStream(path)) {
                 builder.changeOrCreateBinaryFile(new File(target), null, in, Files.size(path));
             }
         } catch (IOException e) {
