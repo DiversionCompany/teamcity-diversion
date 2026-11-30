@@ -4,83 +4,66 @@
 
 <jsp:useBean id="propertiesBean" scope="request" type="jetbrains.buildServer.controllers.BasePropertiesBean"/>
 
-<style type="text/css">
-    .diversionSettings {
-        margin-bottom: 1em;
-    }
-    .diversionSettings label {
-        font-weight: bold;
-        display: block;
-        margin-bottom: 0.3em;
-    }
-    .diversionSettings .description {
-        color: #888;
-        font-size: 0.9em;
-        margin-top: 0.2em;
-    }
-</style>
+<table class="runnerFormTable">
+    <tr class="groupingTitle"><td colspan="2">Repository</td></tr>
+    <tr>
+        <th><label for="repositoryId">Repository ID:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
+        <td>
+            <props:textProperty name="repositoryId" className="longField" maxlength="256"/>
+            <span class="error" id="error_repositoryId"></span>
+            <span class="smallNote">For example dv.repo.f7445f1c-4508-4bdb-984e-fd430be37258. Run <code>dv repo</code> in a clone to see it.</span>
+        </td>
+    </tr>
+    <tr>
+        <th><label for="branchName">Branch name:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
+        <td>
+            <props:textProperty name="branchName" className="longField" maxlength="256"/>
+            <span class="error" id="error_branchName"></span>
+            <span class="smallNote">The branch that TeamCity builds. The name must match exactly.</span>
+        </td>
+    </tr>
+    <tr>
+        <th><label for="secure:apiToken">API token:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
+        <td>
+            <props:passwordProperty name="secure:apiToken" className="longField"/>
+            <span class="error" id="error_secure:apiToken"></span>
+            <span class="smallNote">A Diversion API token (dvk_...). Its user must be able to read the repository. TeamCity uses it to find new commits, and dv uses it to download files on the server and on the agents.</span>
+        </td>
+    </tr>
 
-<div class="diversionSettings">
-    <table class="runnerFormTable">
-        <tr>
-            <th><label for="repositoryId">Repository ID:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
-            <td>
-                <props:textProperty name="repositoryId" className="longField" maxlength="256"/>
-                <span class="smallNote">
-                    The Diversion repository ID (e.g., dv.repo.f7445f1c-4508-4bdb-984e-fd430be37258)
-                    <br/>You can find this by running <code>dv repo</code> command
-                </span>
-                <span class="error" id="error_repositoryId"></span>
-            </td>
-        </tr>
+    <tr class="groupingTitle"><td colspan="2">Webhook (optional)</td></tr>
+    <tr>
+        <th><label for="secure:webhookSecret">Webhook secret:</label></th>
+        <td>
+            <props:passwordProperty name="secure:webhookSecret" className="longField"/>
+            <span class="error" id="error_secure:webhookSecret"></span>
+            <span class="smallNote">With a webhook, TeamCity checks for changes as soon as a commit is made, instead of at the next check. In Diversion, add a webhook to the repository with the URL <code>&lt;TeamCity URL&gt;/app/diversion/webhook</code> and the event "commit created", then copy its secret (whsec_...) here.</span>
+        </td>
+    </tr>
 
-        <tr>
-            <th><label for="branchName">Branch Name:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
-            <td>
-                <props:textProperty name="branchName" className="longField" maxlength="256"/>
-                <span class="smallNote">
-                    The branch to monitor for changes (default: main)
-                </span>
-                <span class="error" id="error_branchName"></span>
-            </td>
-        </tr>
-
-        <tr>
-            <th><label for="dvExecutablePath">Diversion Executable:</label></th>
-            <td>
-                <props:textProperty name="dvExecutablePath" className="longField" maxlength="512"/>
-                <span class="smallNote">
-                    Path to the Diversion executable on the TeamCity server (default: dv)
-                    <br/>Leave as 'dv' if it's in your system PATH. Build agents always run 'dv' from their PATH.
-                </span>
-                <span class="error" id="error_dvExecutablePath"></span>
-            </td>
-        </tr>
-
-        <tr>
-            <th><label for="workingDirectory">Working Directory:<span class="mandatoryAsterix" title="Mandatory field">*</span></label></th>
-            <td>
-                <props:textProperty name="workingDirectory" className="longField" maxlength="512"/>
-                <span class="smallNote">
-                    A dedicated clone of the repository on the TeamCity server. The plugin detects new commits in it and, for server-side checkout, builds the patches from it.
-                    <br/><strong>Required for both checkout modes.</strong> The plugin checks out other versions here and discards local changes, so don't use a developer's workspace or a build's checkout directory.
-                </span>
-                <span class="error" id="error_workingDirectory"></span>
-            </td>
-        </tr>
-
-    </table>
-</div>
-
-<div class="diversionSettings">
-    <h3>Important Notes:</h3>
-    <ul>
-        <li>Both <strong>server-side</strong> and <strong>agent-side</strong> checkout modes are supported</li>
-        <li><strong>Server-side checkout</strong>: Agents don't need Diversion CLI.</li>
-        <li><strong>Agent-side checkout</strong> (recommended for large repositories): Requires Diversion CLI (<code>dv</code>) in the PATH of the account that runs each build agent</li>
-        <li>The Diversion CLI (<code>dv</code>) must be installed on the TeamCity server (for change detection)</li>
-        <li><strong style="color: #d00;">REQUIRED:</strong> Run <code>dv login</code> on the TeamCity server before configuring this VCS root</li>
-        <li><strong>For agent-side checkout:</strong> Run <code>dv login</code> on all build agents</li>
-        <li>Personal builds are not supported</li>
-    </ul>
-</div>
+    <tr class="groupingTitle"><td colspan="2">Self-hosted Diversion and the CLI (optional)</td></tr>
+    <tr>
+        <th><label for="apiUrl">API URL:</label></th>
+        <td>
+            <props:textProperty name="apiUrl" className="longField" maxlength="512"/>
+            <span class="error" id="error_apiUrl"></span>
+            <span class="smallNote">Leave empty for Diversion cloud (https://api.diversion.dev/v0). For a self-hosted deployment, set its API URL and its server address.</span>
+        </td>
+    </tr>
+    <tr>
+        <th><label for="serverAddress">Server address:</label></th>
+        <td>
+            <props:textProperty name="serverAddress" className="longField" maxlength="512"/>
+            <span class="error" id="error_serverAddress"></span>
+            <span class="smallNote">Address of a self-hosted Diversion deployment, as you open it in the browser. dv signs in to it. Leave empty for Diversion cloud.</span>
+        </td>
+    </tr>
+    <tr>
+        <th><label for="dvExecutablePath">Diversion executable:</label></th>
+        <td>
+            <props:textProperty name="dvExecutablePath" className="longField" maxlength="512"/>
+            <span class="error" id="error_dvExecutablePath"></span>
+            <span class="smallNote">Name or full path of the Diversion CLI on the server and on the agents. Leave <code>dv</code> when it is on the PATH.</span>
+        </td>
+    </tr>
+</table>

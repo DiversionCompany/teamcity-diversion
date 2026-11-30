@@ -1,0 +1,137 @@
+package com.diversion.teamcity;
+
+import com.diversion.teamcity.common.DiversionSettings;
+import com.diversion.teamcity.common.DvCheckout;
+import jetbrains.buildServer.vcs.CheckoutRules;
+import jetbrains.buildServer.vcs.VcsException;
+import jetbrains.buildServer.vcs.impl.VcsRootImpl;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import static com.diversion.teamcity.FakeApi.added;
+import static com.diversion.teamcity.FakeApi.deleted;
+import static com.diversion.teamcity.FakeApi.renamed;
+import static com.diversion.teamcity.PatchWriterTest.write;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+public class DiversionVcsSupportTest {
+
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
+
+    private final List<List<String>> commands = new ArrayList<>();
+    private final DvCheckout.Runner runner = (command, dir, env, secrets, output, what) -> {
+        commands.add(command);
+        return command.get(1).equals("authenticate") ? "Logged in as acc-1\n" : "";
+    };
+
+    @Test
+    public void fullPatchDownloadsTheCommitAndAddsEveryFile() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        File cache = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
+        write(new File(cache, "a.txt"));
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+
+        FakeVcsSupport.create(new FakeApi(), checkout).buildPatch(root, null, "dv.commit.5", builder, CheckoutRules.DEFAULT);
+
+        assertEquals(Collections.singletonList("create a.txt mode=null = a.txt"), builder.calls);
+        List<String> download = commands.get(1);
+        assertEquals(Arrays.asList("dv", "download", "--dir", cache.getAbsolutePath(), "--repo", "dv.repo.1", "--ref",
+                "dv.commit.5", "--full-files", "--", "..."), download);
+    }
+
+    @Test
+    public void incrementalPatchUsesOneCompareFromTheAgentsCommit() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        File cache = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
+        write(new File(cache, "b.txt"));
+        write(new File(cache, "new.txt"));
+        FakeApi api = new FakeApi().compare("dv.commit.4", "dv.commit.9",
+                added("new.txt"), renamed("a.txt", "b.txt"), deleted("old.txt"));
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+
+        FakeVcsSupport.create(api, checkout).buildPatch(root, "dv.commit.4", "dv.commit.9", builder, CheckoutRules.DEFAULT);
+
+        assertEquals(Arrays.asList("delete a.txt", "delete old.txt", "change new.txt mode=null = new.txt",
+                "change b.txt mode=null = b.txt"), builder.calls);
+        assertEquals(Collections.singletonList("compare dv.commit.4..dv.commit.9"), api.calls);
+    }
+
+    @Test
+    public void aPatchToTheSameCommitIsEmpty() throws Exception {
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        FakeVcsSupport.create(new FakeApi(), null).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",
+                "dv.commit.4", builder, CheckoutRules.DEFAULT);
+        assertTrue(builder.calls.isEmpty());
+    }
+
+    @Test
+    public void currentVersionIsTheBranchHead() throws Exception {
+        FakeApi api = new FakeApi();
+        api.branchHead = "dv.commit.42";
+        DiversionVcsSupport vcs = FakeVcsSupport.create(api, null);
+        assertEquals("dv.commit.42", vcs.getCurrentVersion(DiversionCollectChangesPolicyTest.root()));
+        assertEquals("Branch main is at dv.commit.42", vcs.testConnection(DiversionCollectChangesPolicyTest.root()));
+    }
+
+    @Test
+    public void labelsAndContentGoThroughTheApi() throws Exception {
+        FakeApi api = new FakeApi();
+        DiversionVcsSupport vcs = FakeVcsSupport.create(api, null);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+
+        assertEquals("release_1", vcs.getLabelingSupport().label("release 1", "dv.commit.3", root, CheckoutRules.DEFAULT));
+        assertEquals("Source/a.cpp", new String(vcs.getContentProvider().getContent("Source/a.cpp", root, "dv.commit.3")));
+        assertEquals(Arrays.asList("createTag release_1 dv.commit.3", "fileContent dv.commit.3 Source/a.cpp"), api.calls);
+        try {
+            vcs.getContentProvider().getContent("../secret", root, "dv.commit.3");
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage().contains("not inside"));
+        }
+    }
+
+    @Test
+    public void versionsCompareByCommitNumber() {
+        DiversionVcsSupport vcs = FakeVcsSupport.create(new FakeApi(), null);
+        assertTrue(vcs.getVersionComparator().compare("dv.commit.9", "dv.commit.10") < 0);
+    }
+
+    @Test
+    public void serverSideDownloadNeedsAToken() throws Exception {
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        root.addProperty(DiversionSettings.API_TOKEN, "");
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        try {
+            FakeVcsSupport.create(new FakeApi(), checkout).buildPatch(root, null, "dv.commit.5",
+                    new RecordingPatchBuilder(), CheckoutRules.DEFAULT);
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage().contains("API token"));
+        }
+        assertTrue(commands.isEmpty());
+    }
+
+    @Test
+    public void eachPatternSetHasItsOwnCacheDir() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        File all = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
+        File source = checkout.cacheDir(root, "dv.repo.1", ServerCheckout.patterns(new CheckoutRules("+:Source")));
+        assertFalse(all.equals(source));
+        // Server-side, a rule with "=>" downloads the whole repo and the rules map each path.
+        assertEquals(Collections.singletonList("..."), ServerCheckout.patterns(new CheckoutRules("+:Source=>src")));
+    }
+}
