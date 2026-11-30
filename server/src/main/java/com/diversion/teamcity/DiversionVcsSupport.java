@@ -195,6 +195,13 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         };
     }
 
+    /** TeamCity finds the "Test connection" button's code here; the default answers null. */
+    @NotNull
+    @Override
+    public TestConnectionSupport getTestConnectionSupport() {
+        return this;
+    }
+
     /**
      * The "Test connection" button. Reading the branch head checks the token, the repository ID
      * and the branch name; a failure throws, and TeamCity shows its message.

@@ -5,6 +5,7 @@ import com.diversion.teamcity.common.DvCheckout;
 import com.diversion.teamcity.common.DvCli;
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
+import jetbrains.buildServer.vcs.VcsRoot;
 import jetbrains.buildServer.vcs.impl.VcsRootImpl;
 import org.junit.Rule;
 import org.junit.Test;
@@ -22,6 +23,7 @@ import static com.diversion.teamcity.FakeApi.renamed;
 import static com.diversion.teamcity.PatchWriterTest.write;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -136,6 +138,41 @@ public class DiversionVcsSupportTest {
         DiversionVcsSupport vcs = FakeVcsSupport.create(api, null);
         assertEquals("dv.commit.42", vcs.getCurrentVersion(DiversionCollectChangesPolicyTest.root()));
         assertEquals("Branch main is at dv.commit.42", vcs.testConnection(DiversionCollectChangesPolicyTest.root()));
+    }
+
+    @Test
+    public void testConnectionIsOfferedAndReadsTheBranchWithTheRootsToken() throws Exception {
+        List<String> tokens = new ArrayList<>();
+        DiversionVcsSupport vcs = new DiversionVcsSupport(new ServerCheckout(temp.newFolder("caches"), runner)) {
+            @Override
+            DiversionApi api(VcsRoot root) throws VcsException {
+                tokens.add(DiversionSettings.token(root));
+                FakeApi api = new FakeApi();
+                api.branchHead = "dv.commit.7";
+                return api;
+            }
+        };
+
+        assertSame(vcs, vcs.getTestConnectionSupport());
+        assertSame(vcs, vcs.getVcsExtension(jetbrains.buildServer.vcs.TestConnectionSupport.class));
+        assertEquals("Branch main is at dv.commit.7",
+                vcs.getTestConnectionSupport().testConnection(DiversionCollectChangesPolicyTest.root()));
+        assertEquals(Collections.singletonList("dvk_servertoken"), tokens);
+    }
+
+    @Test
+    public void testConnectionUsesTheRealClientWithTheRootsToken() throws Exception {
+        // The real client is built from the root: an unreachable API URL fails, and the error has no token.
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        root.addProperty(DiversionSettings.API_URL, "http://127.0.0.1:1/v0");
+        DiversionVcsSupport vcs = new DiversionVcsSupport(new ServerCheckout(temp.newFolder("caches2"), runner));
+        try {
+            vcs.getTestConnectionSupport().testConnection(root);
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("/repos/dv.repo.1/branches"));
+            assertFalse(e.getMessage().contains("dvk_servertoken"));
+        }
     }
 
     @Test
