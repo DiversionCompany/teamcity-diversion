@@ -71,6 +71,18 @@ public class DiversionSettingsValidatorTest {
         assertEquals(listOf(DiversionSettings.WEBHOOK_SECRET), invalid(properties));
     }
 
+    @Test
+    public void parameterReferencesSkipTheFormatChecks() {
+        Map<String, String> properties = new HashMap<>();
+        properties.put(DiversionSettings.REPOSITORY_ID, "%diversion.repo%");
+        properties.put(DiversionSettings.BRANCH_NAME, "%teamcity.build.branch%");
+        properties.put(DiversionSettings.API_TOKEN, "%diversion.token%");
+        properties.put(DiversionSettings.API_URL, "%diversion.api%");
+        properties.put(DiversionSettings.SERVER_ADDRESS, "%diversion.server%");
+        properties.put(DiversionSettings.WEBHOOK_SECRET, "%diversion.secret%");
+        assertTrue(invalid(properties).isEmpty());
+    }
+
     private static Map<String, String> valid() {
         Map<String, String> properties = new HashMap<>();
         properties.put(DiversionSettings.REPOSITORY_ID, "dv.repo.1");
