@@ -1,5 +1,7 @@
 package com.diversion.teamcity;
 
+import com.diversion.teamcity.common.DirCleaner;
+
 import com.diversion.teamcity.common.DvCheckout;
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
@@ -92,6 +94,22 @@ public class ServerCheckoutTest {
         assertFalse(commands.get(3).contains("--repair"));
         // The cleanup is handed to the executor, not run on the build's thread, and queued once.
         assertEquals(1, cleanups.size());
+    }
+
+    @Test
+    public void aDeletedDirIsRepairedAlthoughItsMarkerStays() throws Exception {
+        File caches = temp.newFolder("caches");
+        ServerCheckout checkout = new ServerCheckout(caches, runner(), work -> { });
+        List<File> seen = new ArrayList<>();
+        checkout.withCommit(DiversionCollectChangesPolicyTest.root(), CheckoutRules.DEFAULT, "dv.commit.5", seen::add);
+        File dir = seen.get(0);
+        assertTrue(ServerCheckout.completeMarker(dir).isFile());
+
+        // An admin deletes the dir to free disk space; the marker next to it stays.
+        DirCleaner.delete(dir.toPath());
+        checkout.withCommit(DiversionCollectChangesPolicyTest.root(), CheckoutRules.DEFAULT, "dv.commit.6", d -> { });
+
+        assertTrue(commands.get(3).contains("--repair"));
     }
 
     @Test

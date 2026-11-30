@@ -150,6 +150,13 @@ final class DiversionApiClient implements DiversionApi {
                 + (baseId == null ? "" : "&base_id=" + encode(baseId));
         HttpURLConnection connection = open(apiUrl(path), true, "GET", longReadTimeoutMillis);
         try {
+            connection.connect();
+        } catch (IOException e) {
+            // Only a slow answer may be skipped by polling; an unreachable API must fail the check.
+            connection.disconnect();
+            throw new VcsException(unreachable(path, e).getMessage(), e);
+        }
+        try {
             checkStatus(connection, path);
             // Read item by item: a large compare must not be held in memory as a whole.
             try (InputStream in = connection.getInputStream(); JsonParser parser = JSON_FACTORY.createParser(in)) {

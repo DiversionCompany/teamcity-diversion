@@ -90,7 +90,7 @@ class ServerCheckout {
             // Without the marker, the dir is new, partly deleted, or a download there never ended
             // well: dv's record of earlier downloads must not be trusted.
             File marker = completeMarker(dir);
-            boolean repair = !marker.isFile();
+            boolean repair = !marker.isFile() || !dir.isDirectory();
             deleteMarker(marker);
             // Patches read every file, so TedFS stubs would be of no use here.
             DvCheckout.signInAndDownload(runner, DiversionSettings.dvExecutable(root), token,
