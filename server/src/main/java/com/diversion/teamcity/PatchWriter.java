@@ -24,7 +24,7 @@ import java.util.List;
  */
 final class PatchWriter {
 
-    private static final Logger LOG = Logger.getInstance(PatchWriter.class.getName());
+    private static final Logger LOG = DiversionLog.LOG;
 
     private final PatchBuilder builder;
     private final CheckoutRules rules;

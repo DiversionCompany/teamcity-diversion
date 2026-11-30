@@ -17,7 +17,7 @@ import java.util.Set;
  */
 final class ChangeMapper {
 
-    private static final Logger LOG = Logger.getInstance(ChangeMapper.class.getName());
+    private static final Logger LOG = DiversionLog.LOG;
 
     enum Kind { REMOVE, ADD, CHANGE }
 

@@ -31,7 +31,7 @@ final class DiversionWebhookHandler {
     static final String COMMIT_CREATED = "v1.repo.commit.created";
     static final int MAX_BODY_BYTES = 1024 * 1024;
 
-    private static final Logger LOG = Logger.getInstance(DiversionWebhookHandler.class.getName());
+    private static final Logger LOG = DiversionLog.LOG;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** A build configuration that uses a Diversion VCS root with a webhook secret. */

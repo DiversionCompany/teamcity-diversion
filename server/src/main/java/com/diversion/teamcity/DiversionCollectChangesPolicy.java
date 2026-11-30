@@ -18,7 +18,7 @@ import java.util.List;
 /** Finds new commits and their file changes through the Diversion API. dv does not run for this. */
 public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepositories {
 
-    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
+    private static final Logger LOG = DiversionLog.LOG;
 
     static final int PAGE_SIZE = 100;
     /** Each commit costs one compare call, so one check lists at most this many. */

@@ -26,7 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 class ServerCheckout {
 
-    private static final Logger LOG = Logger.getInstance(ServerCheckout.class.getName());
+    private static final Logger LOG = DiversionLog.LOG;
 
     static final String CACHE_DIR_PREFIX = "root-";
     /** A cache dir unused for this long is deleted: its root was deleted, or its rules changed. */

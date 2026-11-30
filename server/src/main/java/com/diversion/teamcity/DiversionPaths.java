@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 /** Checks on repo paths and commit IDs that come from the Diversion API. */
 final class DiversionPaths {
 
-    private static final Logger LOG = Logger.getInstance(DiversionPaths.class.getName());
+    private static final Logger LOG = DiversionLog.LOG;
 
     private static final Pattern DRIVE = Pattern.compile("^[A-Za-z]:");
     private static final Pattern COMMIT_ID = Pattern.compile("dv\\.commit\\.(\\d+)");
