@@ -38,10 +38,11 @@ public class DiversionSettingsValidatorTest {
     }
 
     @Test
-    public void theApiUrlAndTheServerAddressMayEachBeSetAlone() {
+    public void theApiUrlMayBeSetAloneButTheServerAddressNeedsItsOwnApiUrl() {
+        // A self-hosted token must not go to the cloud API.
         Map<String, String> onlyServer = valid();
         onlyServer.put(DiversionSettings.SERVER_ADDRESS, "dv.example.com");
-        assertTrue(invalid(onlyServer).isEmpty());
+        assertEquals(listOf(DiversionSettings.API_URL), invalid(onlyServer));
 
         // A test environment: another API URL, while dv signs in to the cloud.
         Map<String, String> onlyApi = valid();

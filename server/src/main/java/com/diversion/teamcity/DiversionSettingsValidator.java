@@ -47,8 +47,15 @@ final class DiversionSettingsValidator {
             errors.add(new InvalidProperty(DiversionSettings.API_URL,
                     "The API URL must start with https:// or http://"));
         }
-        // Each field may be set alone: a deployment can serve the API at another URL while dv signs
-        // in to Diversion cloud. A self-hosted deployment needs both; the help text says so.
+        // The API URL may be set alone (a test deployment). A server address with the cloud API URL
+        // would send a self-hosted customer's token to Diversion cloud, so it must come with its own.
+        String serverAddress = DiversionSettings.get(properties, DiversionSettings.SERVER_ADDRESS);
+        if (serverAddress != null
+                && DiversionSettings.apiUrl(apiUrl).equals(DiversionSettings.apiUrl(null))) {
+            errors.add(new InvalidProperty(DiversionSettings.API_URL,
+                    "Set the API URL of your Diversion deployment too, so the token goes to your deployment"
+                            + " and not to Diversion cloud"));
+        }
         String secret = DiversionSettings.get(properties, DiversionSettings.WEBHOOK_SECRET);
         if (secret != null && !WebhookSignature.isWellFormedSecret(secret)) {
             errors.add(new InvalidProperty(DiversionSettings.WEBHOOK_SECRET,

@@ -32,7 +32,7 @@ TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
    - Copy the webhook secret (`whsec_...`) into the VCS root's **Webhook secret** field.
 5. **Checkout mode:** in the build configuration's Version Control Settings, choose agent-side checkout (recommended for large repositories) or server-side checkout.
 
-For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. Each field also works alone: set only **API URL** when TeamCity must call another API while `dv` signs in to Diversion cloud. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
+For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. **API URL** also works alone, when TeamCity must call another API while `dv` signs in to Diversion cloud. **Server address** needs its **API URL**: without it, the token would go to Diversion cloud. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
 
 When the TeamCity server reaches the internet through a proxy, add `-Dhttps.proxyHost=<host> -Dhttps.proxyPort=<port>` to `TEAMCITY_SERVER_OPTS`. The plugin's API calls use these Java proxy settings; `dv` does not read them.
 
