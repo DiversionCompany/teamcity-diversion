@@ -43,22 +43,12 @@ final class DiversionSettingsValidator {
         }
 
         String apiUrl = DiversionSettings.get(properties, DiversionSettings.API_URL);
-        String serverAddress = DiversionSettings.get(properties, DiversionSettings.SERVER_ADDRESS);
         if (apiUrl != null && !isHttpUrl(apiUrl)) {
             errors.add(new InvalidProperty(DiversionSettings.API_URL,
                     "The API URL must start with https:// or http://"));
         }
-        // A self-hosted deployment needs both. With only one, the token goes to the wrong deployment.
-        boolean cloudApi = DiversionSettings.DEFAULT_API_URL.equals(DiversionSettings.apiUrl(apiUrl));
-        if (serverAddress != null && cloudApi) {
-            errors.add(new InvalidProperty(DiversionSettings.API_URL, "The self-hosted server address is set,"
-                    + " so set the API URL of that deployment too. Otherwise TeamCity sends the API token to Diversion cloud."));
-        }
-        if (serverAddress == null && !cloudApi) {
-            errors.add(new InvalidProperty(DiversionSettings.SERVER_ADDRESS, "The API URL is not Diversion cloud,"
-                    + " so set the server address too. Otherwise dv signs in to Diversion cloud."));
-        }
-
+        // Each field may be set alone: a deployment can serve the API at another URL while dv signs
+        // in to Diversion cloud. A self-hosted deployment needs both; the help text says so.
         String secret = DiversionSettings.get(properties, DiversionSettings.WEBHOOK_SECRET);
         if (secret != null && !WebhookSignature.isWellFormedSecret(secret)) {
             errors.add(new InvalidProperty(DiversionSettings.WEBHOOK_SECRET,

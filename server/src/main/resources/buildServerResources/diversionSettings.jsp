@@ -47,7 +47,7 @@
         <td>
             <props:textProperty name="apiUrl" className="longField" maxlength="512"/>
             <span class="error" id="error_apiUrl"></span>
-            <span class="smallNote">Leave empty for Diversion cloud (https://api.diversion.dev/v0). For a self-hosted deployment, set its API URL and its server address.</span>
+            <span class="smallNote">The Diversion API that TeamCity calls to find commits. Leave empty for Diversion cloud (https://api.diversion.dev/v0). Set it for a self-hosted deployment, together with the server address, or for any other API URL.</span>
         </td>
     </tr>
     <tr>
@@ -55,7 +55,7 @@
         <td>
             <props:textProperty name="serverAddress" className="longField" maxlength="512"/>
             <span class="error" id="error_serverAddress"></span>
-            <span class="smallNote">Address of a self-hosted Diversion deployment, as you open it in the browser. dv signs in to it. Leave empty for Diversion cloud.</span>
+            <span class="smallNote">Address of a self-hosted Diversion deployment, as you open it in the browser: <code>dv authenticate --server</code> signs in to it. Leave empty when dv signs in to Diversion cloud. A self-hosted deployment needs both this and the API URL.</span>
         </td>
     </tr>
     <tr>

@@ -38,30 +38,26 @@ public class DiversionSettingsValidatorTest {
     }
 
     @Test
-    public void aSelfHostedRootNeedsBothTheApiUrlAndTheServerAddress() {
+    public void theApiUrlAndTheServerAddressMayEachBeSetAlone() {
         Map<String, String> onlyServer = valid();
         onlyServer.put(DiversionSettings.SERVER_ADDRESS, "dv.example.com");
-        assertEquals(listOf(DiversionSettings.API_URL), invalid(onlyServer));
+        assertTrue(invalid(onlyServer).isEmpty());
 
+        // A test environment: another API URL, while dv signs in to the cloud.
         Map<String, String> onlyApi = valid();
-        onlyApi.put(DiversionSettings.API_URL, "https://dv.example.com/api/v0");
-        assertEquals(listOf(DiversionSettings.SERVER_ADDRESS), invalid(onlyApi));
+        onlyApi.put(DiversionSettings.API_URL, "https://api.test.diversion.dev/v0");
+        assertTrue(invalid(onlyApi).isEmpty());
 
         Map<String, String> both = valid();
         both.put(DiversionSettings.API_URL, "https://dv.example.com/api/v0/");
         both.put(DiversionSettings.SERVER_ADDRESS, "dv.example.com");
         assertTrue(invalid(both).isEmpty());
-
-        Map<String, String> cloudUrl = valid();
-        cloudUrl.put(DiversionSettings.API_URL, DiversionSettings.DEFAULT_API_URL + "/");
-        assertTrue(invalid(cloudUrl).isEmpty());
     }
 
     @Test
     public void theApiUrlMustBeHttp() {
         Map<String, String> properties = valid();
         properties.put(DiversionSettings.API_URL, "file:///etc/passwd");
-        properties.put(DiversionSettings.SERVER_ADDRESS, "dv.example.com");
         assertEquals(listOf(DiversionSettings.API_URL), invalid(properties));
     }
 
