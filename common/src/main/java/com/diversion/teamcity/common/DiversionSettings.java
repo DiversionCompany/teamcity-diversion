@@ -1,5 +1,7 @@
 package com.diversion.teamcity.common;
 
+import jetbrains.buildServer.vcs.VcsException;
+import jetbrains.buildServer.vcs.VcsRoot;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -44,6 +46,51 @@ public final class DiversionSettings {
             url = url.substring(0, url.length() - 1);
         }
         return url;
+    }
+
+    /** The API token of the root. */
+    @NotNull
+    public static String token(@NotNull VcsRoot root) throws VcsException {
+        String token = trimToNull(root.getProperty(API_TOKEN));
+        if (token == null) {
+            throw new VcsException("The VCS root has no Diversion API token. Set it in the VCS root settings.");
+        }
+        return token;
+    }
+
+    @NotNull
+    public static String repoId(@NotNull VcsRoot root) throws VcsException {
+        String repoId = trimToNull(root.getProperty(REPOSITORY_ID));
+        if (repoId == null) {
+            throw new VcsException("The VCS root has no repository ID. Set it in the VCS root settings.");
+        }
+        return repoId;
+    }
+
+    @NotNull
+    public static String branchName(@Nullable String value) {
+        String branch = trimToNull(value);
+        return branch == null ? DEFAULT_BRANCH_NAME : branch;
+    }
+
+    @NotNull
+    public static String dvExecutable(@NotNull VcsRoot root) {
+        return dvExecutable(root.getProperty(DV_EXECUTABLE));
+    }
+
+    /**
+     * True when the token can go into an HTTP header and a command line as one argument: printable
+     * ASCII without spaces. Java's own error for a bad header character quotes the whole header,
+     * so the token is checked first.
+     */
+    public static boolean isHeaderSafe(@NotNull String token) {
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c <= ' ' || c > '~') {
+                return false;
+            }
+        }
+        return true;
     }
 
     @NotNull

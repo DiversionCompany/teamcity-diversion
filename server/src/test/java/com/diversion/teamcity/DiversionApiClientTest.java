@@ -31,7 +31,10 @@ public class DiversionApiClientTest {
     private static final String TOKEN = "dvk_clienttoken";
 
     private HttpServer server;
+    /** Another origin, like the storage that a blob redirect points to. */
+    private HttpServer storage;
     private String url;
+    private String storageUrl;
     /** Answers by request path (without the query). */
     private final Map<String, Answer> answers = new ConcurrentHashMap<>();
     private final List<String> requests = new ArrayList<>();
@@ -55,11 +58,16 @@ public class DiversionApiClientTest {
         server.createContext("/", this::serve);
         server.start();
         url = "http://127.0.0.1:" + server.getAddress().getPort() + "/v0";
+        storage = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        storage.createContext("/", this::serve);
+        storage.start();
+        storageUrl = "http://127.0.0.1:" + storage.getAddress().getPort();
     }
 
     @After
     public void stop() {
         server.stop(0);
+        storage.stop(0);
     }
 
     private void serve(HttpExchange exchange) throws IOException {
@@ -69,8 +77,9 @@ public class DiversionApiClientTest {
             requests.add(exchange.getRequestMethod() + " " + path + (query == null ? "" : "?" + query));
         }
         String authorization = exchange.getRequestHeaders().getFirst("Authorization");
-        authorizationByPath.put(path, authorization == null ? "none" : authorization);
-        Answer answer = answers.get(path);
+        String pathAndQuery = path + (query == null ? "" : "?" + query);
+        authorizationByPath.put(pathAndQuery, authorization == null ? "none" : authorization);
+        Answer answer = answers.containsKey(pathAndQuery) ? answers.get(pathAndQuery) : answers.get(path);
         if (answer == null) {
             answer = new Answer(404, "{\"detail\":\"No such path\"}", null);
         }
@@ -115,7 +124,7 @@ public class DiversionApiClientTest {
 
         List<ApiCommit> commits = client().commits("dv.repo.1", "dv.commit.30", 100, 50);
 
-        assertEquals("GET /v0/repos/dv.repo.1/commits?ref_ids=dv.commit.30&until_commit_id=dv.commit.30&skip=100&limit=50",
+        assertEquals("GET /v0/repos/dv.repo.1/commits?ref_ids=dv.commit.30&skip=100&limit=50",
                 requests.get(0));
         assertEquals(2, commits.size());
         ApiCommit first = commits.get(0);
@@ -209,38 +218,97 @@ public class DiversionApiClientTest {
         }
     }
 
-    @Test
-    public void fileContentFollowsARedirectWithoutTheToken() throws Exception {
-        answers.put("/v0/repos/dv.repo.1/blobs/dv.commit.3/Source/My%20File.cpp",
-                new Answer(302, "", url.replace("/v0", "") + "/storage/blob1"));
-        answers.put("/storage/blob1", new Answer(200, "content", null));
-        answers.put("/v0/repos/dv.repo.1/blobs/dv.commit.3/inline.txt", new Answer(200, "inline", null));
-        answers.put("/v0/repos/dv.repo.1/blobs/dv.commit.3/pending.bin", new Answer(202, "{\"status\":\"fetching\"}", null));
+    private static final String BLOBS = "/v0/repos/dv.repo.1/blobs/dv.commit.3/";
 
-        assertArrayEquals("content".getBytes(StandardCharsets.UTF_8),
-                client().fileContent("dv.repo.1", "dv.commit.3", "Source/My File.cpp", 100));
-        assertEquals("Bearer " + TOKEN, authorizationByPath.get("/v0/repos/dv.repo.1/blobs/dv.commit.3/Source/My%20File.cpp"));
-        assertEquals("none", authorizationByPath.get("/storage/blob1"));
-        assertArrayEquals("inline".getBytes(StandardCharsets.UTF_8),
-                client().fileContent("dv.repo.1", "dv.commit.3", "inline.txt", 100));
+    @Test
+    public void fileContentFollowsA204RedirectToStorageWithoutTheToken() throws Exception {
+        answers.put(BLOBS + "Source/My%20File.cpp", new Answer(204, "", storageUrl + "/storage/blob1?sig=abc"));
+        answers.put("/storage/blob1", new Answer(200, "content", null));
+
+        assertArrayEquals(bytes("content"), client().fileContent("dv.repo.1", "dv.commit.3", "Source/My File.cpp"));
+        assertEquals("Bearer " + TOKEN, authorizationByPath.get(BLOBS + "Source/My%20File.cpp"));
+        assertEquals("none", authorizationByPath.get("/storage/blob1?sig=abc"));
+    }
+
+    @Test
+    public void fileContentKeepsTheTokenForARedirectBackToTheApi() throws Exception {
+        // A grouped blob redirects to the same endpoint with force_blob_embedding=true.
+        String embedded = BLOBS + "grouped.bin?force_blob_embedding=true";
+        answers.put(BLOBS + "grouped.bin", new Answer(204, "", url.replace("/v0", "") + embedded));
+        answers.put(embedded, new Answer(200, "grouped", null));
+
+        assertArrayEquals(bytes("grouped"), client().fileContent("dv.repo.1", "dv.commit.3", "grouped.bin"));
+        assertEquals("Bearer " + TOKEN, authorizationByPath.get(embedded));
+    }
+
+    @Test
+    public void fileContentAlsoFollowsA302() throws Exception {
+        answers.put(BLOBS + "old.txt", new Answer(302, "", storageUrl + "/storage/old"));
+        answers.put("/storage/old", new Answer(200, "old", null));
+        assertArrayEquals(bytes("old"), client().fileContent("dv.repo.1", "dv.commit.3", "old.txt"));
+        assertEquals("none", authorizationByPath.get("/storage/old"));
+    }
+
+    @Test
+    public void fileContentRefusesARedirectThatIsNotHttp() throws Exception {
+        answers.put(BLOBS + "evil.txt", new Answer(204, "", "file:///etc/passwd"));
         try {
-            client().fileContent("dv.repo.1", "dv.commit.3", "inline.txt", 3);
+            client().fileContent("dv.repo.1", "dv.commit.3", "evil.txt");
             fail("expected VcsException");
         } catch (VcsException e) {
-            assertTrue(e.getMessage().contains("larger than 3 bytes"));
+            assertTrue(e.getMessage(), e.getMessage().contains("not HTTP"));
         }
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    public void fileContentStopsAfterTooManyRedirects() throws Exception {
+        answers.put(BLOBS + "loop.txt", new Answer(204, "", url + "/repos/dv.repo.1/blobs/dv.commit.3/loop.txt"));
         try {
-            client().fileContent("dv.repo.1", "dv.commit.3", "pending.bin", 100);
+            client().fileContent("dv.repo.1", "dv.commit.3", "loop.txt");
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("too many redirects"));
+        }
+    }
+
+    @Test
+    public void fileContentReadsAnInlineAnswerAndReportsMissingOrPendingFiles() throws Exception {
+        answers.put(BLOBS + "inline.txt", new Answer(200, "inline", null));
+        answers.put(BLOBS + "pending.bin", new Answer(202, "{\"status\":\"fetching\"}", null));
+
+        assertArrayEquals(bytes("inline"), client().fileContent("dv.repo.1", "dv.commit.3", "inline.txt"));
+        try {
+            client().fileContent("dv.repo.1", "dv.commit.3", "pending.bin");
             fail("expected VcsException");
         } catch (VcsException e) {
             assertTrue(e.getMessage().contains("still preparing"));
         }
         try {
-            client().fileContent("dv.repo.1", "dv.commit.3", "missing.txt", 100);
+            client().fileContent("dv.repo.1", "dv.commit.3", "missing.txt");
             fail("expected VcsFileNotFoundException");
         } catch (VcsFileNotFoundException e) {
             assertTrue(e.getMessage().contains("missing.txt"));
         }
+    }
+
+    @Test
+    public void readAtMostStopsAtTheLimit() throws Exception {
+        assertArrayEquals(bytes("abc"), DiversionApiClient.readAtMost(new java.io.ByteArrayInputStream(bytes("abc")), 3));
+        assertNull(DiversionApiClient.readAtMost(new java.io.ByteArrayInputStream(bytes("abcd")), 3));
+    }
+
+    @Test
+    public void sameOriginComparesSchemeHostAndPort() throws Exception {
+        DiversionApiClient client = new DiversionApiClient("https://api.example.com/v0", TOKEN);
+        assertTrue(client.isSameOrigin(new java.net.URL("https://API.example.com:443/v0/repos/x")));
+        assertFalse(client.isSameOrigin(new java.net.URL("http://api.example.com/v0/repos/x")));
+        assertFalse(client.isSameOrigin(new java.net.URL("https://api.example.com:8443/v0")));
+        assertFalse(client.isSameOrigin(new java.net.URL("https://storage.example.com/v0")));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
     }
 
     @Test

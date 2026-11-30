@@ -31,10 +31,9 @@ interface DiversionApi {
     boolean compare(@NotNull String repoId, @Nullable String baseId, @NotNull String otherId,
                     @NotNull ChangeSink sink) throws VcsException;
 
-    /** The content of a file at a commit, at most {@code maxBytes} long. */
+    /** The content of a file at a commit. A file over 20 MB throws. */
     @NotNull
-    byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String path, int maxBytes)
-            throws VcsException;
+    byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String path) throws VcsException;
 
     void createTag(@NotNull String repoId, @NotNull String name, @NotNull String commitId) throws VcsException;
 

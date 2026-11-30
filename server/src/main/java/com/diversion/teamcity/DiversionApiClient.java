@@ -36,6 +36,8 @@ final class DiversionApiClient implements DiversionApi {
     private static final int LONG_READ_TIMEOUT_MILLIS = 300_000;
     /** A larger answer is not read: the TeamCity server would hold all of it in memory. */
     static final int MAX_ANSWER_BYTES = 20 * 1024 * 1024;
+    /** TeamCity shows file contents in its diff view; a larger file is not read into memory. */
+    static final int MAX_FILE_CONTENT_BYTES = 20 * 1024 * 1024;
     private static final int MAX_ERROR_BYTES = 4096;
     private static final int MAX_ERROR_DETAIL_CHARS = 300;
     private static final int MAX_REDIRECTS = 3;
@@ -47,39 +49,25 @@ final class DiversionApiClient implements DiversionApi {
     private final String apiUrl;
     private final String token;
 
-    DiversionApiClient(@NotNull String apiUrl, @NotNull String token) throws VcsException {
-        checkToken(token);
+    /** @param apiUrl the API URL as the VCS root holds it; empty means Diversion cloud */
+    DiversionApiClient(@Nullable String apiUrl, @NotNull String token) throws VcsException {
+        if (!DiversionSettings.isHeaderSafe(token)) {
+            throw new VcsException("The Diversion API token holds a character that an HTTP header cannot hold."
+                    + " Copy the token again into the VCS root settings.");
+        }
         this.apiUrl = DiversionSettings.apiUrl(apiUrl);
         this.token = token;
     }
 
     @NotNull
     static DiversionApiClient forRoot(@NotNull VcsRoot root) throws VcsException {
-        String token = DiversionSettings.trimToNull(root.getProperty(DiversionSettings.API_TOKEN));
-        if (token == null) {
-            throw new VcsException("The VCS root has no Diversion API token. Set it in the VCS root settings.");
-        }
-        return new DiversionApiClient(DiversionSettings.apiUrl(root.getProperty(DiversionSettings.API_URL)), token);
-    }
-
-    /**
-     * Java's own error for a character that a header cannot hold quotes the whole header, so the
-     * token is checked first and the error names no value.
-     */
-    static void checkToken(@NotNull String token) throws VcsException {
-        for (int i = 0; i < token.length(); i++) {
-            char c = token.charAt(i);
-            if (c <= ' ' || c > '~') {
-                throw new VcsException("The Diversion API token holds a character that an HTTP header cannot hold."
-                        + " Copy the token again into the VCS root settings.");
-            }
-        }
+        return new DiversionApiClient(root.getProperty(DiversionSettings.API_URL), DiversionSettings.token(root));
     }
 
     @NotNull
     @Override
     public String branchHead(@NotNull String repoId, @NotNull String branchName) throws VcsException {
-        JsonNode answer = getJson("/repos/" + encode(repoId) + "/branches", READ_TIMEOUT_MILLIS);
+        JsonNode answer = getJson("/repos/" + encode(repoId) + "/branches");
         List<String> names = new ArrayList<>();
         for (JsonNode branch : answer.path("items")) {
             String name = branch.path("branch_name").asText(null);
@@ -104,10 +92,10 @@ final class DiversionApiClient implements DiversionApi {
     public List<ApiCommit> commits(@NotNull String repoId, @NotNull String startCommitId, int skip, int limit)
             throws VcsException {
         // ref_ids starts the walk at the commit itself, so the list is that commit's history even
-        // when the branch moved since. until_commit_id says the same; an older backend ignores it.
+        // when the branch moved since.
         String path = "/repos/" + encode(repoId) + "/commits?ref_ids=" + encode(startCommitId)
-                + "&until_commit_id=" + encode(startCommitId) + "&skip=" + skip + "&limit=" + limit;
-        JsonNode answer = getJson(path, READ_TIMEOUT_MILLIS);
+                + "&skip=" + skip + "&limit=" + limit;
+        JsonNode answer = getJson(path);
         List<ApiCommit> commits = new ArrayList<>();
         for (JsonNode item : answer.path("items")) {
             commits.add(commit(item));
@@ -141,7 +129,7 @@ final class DiversionApiClient implements DiversionApi {
                            @NotNull ChangeSink sink) throws VcsException {
         String path = "/repos/" + encode(repoId) + "/compare?other_id=" + encode(otherId) + "&recurse=all_changes"
                 + (baseId == null ? "" : "&base_id=" + encode(baseId));
-        HttpURLConnection connection = open(path, "GET", LONG_READ_TIMEOUT_MILLIS);
+        HttpURLConnection connection = open(apiUrl(path), true, "GET", LONG_READ_TIMEOUT_MILLIS);
         try {
             checkStatus(connection, path);
             // Read item by item: a large compare must not be held in memory as a whole.
@@ -200,13 +188,13 @@ final class DiversionApiClient implements DiversionApi {
 
     @NotNull
     @Override
-    public byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String filePath,
-                              int maxBytes) throws VcsException {
+    public byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String filePath)
+            throws VcsException {
         StringBuilder path = new StringBuilder("/repos/").append(encode(repoId)).append("/blobs/").append(encode(commitId));
         for (String segment : filePath.split("/", -1)) {
             path.append('/').append(encode(segment));
         }
-        HttpURLConnection connection = open(path.toString(), "GET", LONG_READ_TIMEOUT_MILLIS);
+        HttpURLConnection connection = open(apiUrl(path.toString()), true, "GET", LONG_READ_TIMEOUT_MILLIS);
         try {
             for (int redirects = 0; ; redirects++) {
                 int status = connection.getResponseCode();
@@ -216,23 +204,27 @@ final class DiversionApiClient implements DiversionApi {
                 if (status == HttpURLConnection.HTTP_ACCEPTED) {
                     throw new VcsException("Diversion is still preparing " + filePath + ". Try again in a minute.");
                 }
+                // The API answers 204 with a Location header when the content is somewhere else.
                 String location = connection.getHeaderField("Location");
-                if (status / 100 == 3 && location != null && redirects < MAX_REDIRECTS) {
-                    // The file is in storage: the token must not go to that host.
+                if ((status / 100 == 2 || status / 100 == 3) && location != null) {
+                    if (redirects == MAX_REDIRECTS) {
+                        throw new VcsException("The Diversion API sent " + filePath + " through too many redirects.");
+                    }
                     URL target = new URL(connection.getURL(), location);
                     if (!"https".equals(target.getProtocol()) && !"http".equals(target.getProtocol())) {
                         throw new VcsException("The Diversion API sent " + filePath + " to a link that is not HTTP.");
                     }
                     connection.disconnect();
-                    connection = openWithoutToken(target);
+                    // A grouped blob comes back to the API itself; storage must not get the token.
+                    connection = open(target, isSameOrigin(target), "GET", LONG_READ_TIMEOUT_MILLIS);
                     continue;
                 }
                 checkStatus(connection, path.toString());
                 try (InputStream in = connection.getInputStream()) {
-                    byte[] content = readAtMost(in, maxBytes);
+                    byte[] content = readAtMost(in, MAX_FILE_CONTENT_BYTES);
                     if (content == null) {
-                        throw new VcsException("The file " + filePath + " is larger than " + maxBytes
-                                + " bytes, so TeamCity does not show it.");
+                        throw new VcsException("The file " + filePath + " is larger than "
+                                + MAX_FILE_CONTENT_BYTES / (1024 * 1024) + " MB, so TeamCity does not show it.");
                     }
                     return content;
                 }
@@ -244,11 +236,23 @@ final class DiversionApiClient implements DiversionApi {
         }
     }
 
+    /** Same scheme, host and port as the API URL. */
+    boolean isSameOrigin(@NotNull URL target) throws IOException {
+        URL api = new URL(apiUrl);
+        return api.getProtocol().equalsIgnoreCase(target.getProtocol())
+                && api.getHost().equalsIgnoreCase(target.getHost())
+                && port(api) == port(target);
+    }
+
+    private static int port(@NotNull URL url) {
+        return url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
+    }
+
     @Override
     public void createTag(@NotNull String repoId, @NotNull String name, @NotNull String commitId) throws VcsException {
         String path = "/repos/" + encode(repoId) + "/tags";
         ObjectNode body = JSON.createObjectNode().put("name", name).put("commit_id", commitId);
-        HttpURLConnection connection = open(path, "POST", READ_TIMEOUT_MILLIS);
+        HttpURLConnection connection = open(apiUrl(path), true, "POST", READ_TIMEOUT_MILLIS);
         try {
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json");
@@ -264,8 +268,8 @@ final class DiversionApiClient implements DiversionApi {
     }
 
     @NotNull
-    private JsonNode getJson(@NotNull String path, int readTimeoutMillis) throws VcsException {
-        HttpURLConnection connection = open(path, "GET", readTimeoutMillis);
+    private JsonNode getJson(@NotNull String path) throws VcsException {
+        HttpURLConnection connection = open(apiUrl(path), true, "GET", READ_TIMEOUT_MILLIS);
         try {
             checkStatus(connection, path);
             byte[] body;
@@ -289,32 +293,33 @@ final class DiversionApiClient implements DiversionApi {
     }
 
     @NotNull
-    private HttpURLConnection open(@NotNull String path, @NotNull String method, int readTimeoutMillis)
-            throws VcsException {
+    private URL apiUrl(@NotNull String path) throws VcsException {
         try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(apiUrl + path).openConnection();
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
-            connection.setReadTimeout(readTimeoutMillis);
-            // A redirect must not carry the token to another host.
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod(method);
-            connection.setRequestProperty("Authorization", "Bearer " + token);
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", "diversion-teamcity-plugin");
-            return connection;
+            return new URL(apiUrl + path);
         } catch (IOException e) {
             throw unreachable(path, e);
         }
     }
 
     @NotNull
-    private static HttpURLConnection openWithoutToken(@NotNull URL url) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
-        connection.setReadTimeout(LONG_READ_TIMEOUT_MILLIS);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "diversion-teamcity-plugin");
-        return connection;
+    private HttpURLConnection open(@NotNull URL url, boolean withToken, @NotNull String method, int readTimeoutMillis)
+            throws VcsException {
+        try {
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
+            connection.setReadTimeout(readTimeoutMillis);
+            // Redirects are followed by hand, so the token goes only to the API's own host.
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod(method);
+            if (withToken) {
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", "diversion-teamcity-plugin");
+            return connection;
+        } catch (IOException e) {
+            throw unreachable(url.getPath(), e);
+        }
     }
 
     /** Throws for any answer but 2xx. A 429 or 5xx fails the check, and TeamCity tries again later. */

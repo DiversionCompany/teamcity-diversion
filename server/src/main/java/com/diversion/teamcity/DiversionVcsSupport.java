@@ -22,8 +22,6 @@ import java.util.*;
 public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules, TestConnectionSupport {
 
     private static final Logger LOG = Logger.getInstance(DiversionVcsSupport.class.getName());
-    /** TeamCity shows file contents in its diff view; a larger file is not read into memory. */
-    static final int MAX_FILE_CONTENT_BYTES = 20 * 1024 * 1024;
 
     private final ServerCheckout serverCheckout;
 

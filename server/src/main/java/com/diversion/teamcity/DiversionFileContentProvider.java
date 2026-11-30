@@ -1,5 +1,6 @@
 package com.diversion.teamcity;
 
+import com.diversion.teamcity.common.DiversionSettings;
 import jetbrains.buildServer.vcs.*;
 import org.jetbrains.annotations.NotNull;
 
@@ -19,8 +20,7 @@ public class DiversionFileContentProvider implements VcsFileContentProvider {
         if (!DiversionPaths.isSafeRelativePath(filePath)) {
             throw new VcsFileNotFoundException("File " + filePath + " is not inside the repository");
         }
-        return myVcs.api(root).fileContent(DiversionCollectChangesPolicy.repoId(root), version, filePath,
-                DiversionVcsSupport.MAX_FILE_CONTENT_BYTES);
+        return myVcs.api(root).fileContent(DiversionSettings.repoId(root), version, filePath);
     }
 
     @NotNull

@@ -76,7 +76,7 @@ final class FakeApi implements DiversionApi {
 
     @NotNull
     @Override
-    public byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String path, int maxBytes) {
+    public byte[] fileContent(@NotNull String repoId, @NotNull String commitId, @NotNull String path) {
         calls.add("fileContent " + commitId + " " + path);
         return path.getBytes();
     }
