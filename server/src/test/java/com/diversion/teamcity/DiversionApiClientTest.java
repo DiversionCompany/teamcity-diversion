@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -404,6 +405,21 @@ public class DiversionApiClientTest {
         } finally {
             silent.close();
         }
+    }
+
+    @Test
+    public void aResolvedServerAddressWithTheCloudApiUrlIsRefused() throws Exception {
+        jetbrains.buildServer.vcs.impl.VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        root.addProperty(com.diversion.teamcity.common.DiversionSettings.SERVER_ADDRESS, "dv.example.com");
+        try {
+            DiversionApiClient.forRoot(root);
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Diversion cloud"));
+            assertFalse(e.getMessage().contains("dvk_servertoken"));
+        }
+        root.addProperty(com.diversion.teamcity.common.DiversionSettings.API_URL, "https://dv.example.com/api/v0");
+        assertNotNull(DiversionApiClient.forRoot(root));
     }
 
     @Test

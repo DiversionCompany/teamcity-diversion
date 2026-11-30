@@ -80,7 +80,14 @@ final class DiversionApiClient implements DiversionApi {
 
     @NotNull
     static DiversionApiClient forRoot(@NotNull VcsRoot root) throws VcsException {
-        return new DiversionApiClient(root.getProperty(DiversionSettings.API_URL), DiversionSettings.token(root));
+        String apiUrl = root.getProperty(DiversionSettings.API_URL);
+        // The settings form skips this check for %parameter% values, so it runs again on the resolved ones.
+        if (DiversionSettings.trimToNull(root.getProperty(DiversionSettings.SERVER_ADDRESS)) != null
+                && DiversionSettings.apiUrl(apiUrl).equals(DiversionSettings.DEFAULT_API_URL)) {
+            throw new VcsException("The VCS root has a self-hosted server address but the Diversion cloud API URL,"
+                    + " so TeamCity would send the token to Diversion cloud. Set the API URL of your deployment.");
+        }
+        return new DiversionApiClient(apiUrl, DiversionSettings.token(root));
     }
 
     @NotNull
