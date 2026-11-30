@@ -5,9 +5,7 @@ import jetbrains.buildServer.vcs.*;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -16,7 +14,7 @@ import java.util.List;
  */
 public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepositories {
 
-    private static final Logger LOG = Logger.getInstance(DiversionCollectChangesPolicy.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private final DiversionVcsSupport myVcs;
 
@@ -31,10 +29,22 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
                                                    @NotNull VcsRoot toRoot,
                                                    @NotNull RepositoryStateData toState,
                                                    @NotNull CheckoutRules checkoutRules) throws VcsException {
-        // Extract version strings from repository states
         String fromVersion = fromState.getBranchRevisions().values().iterator().next();
         String toVersion = toState.getBranchRevisions().values().iterator().next();
+        return collectChanges(toRoot, fromVersion, toVersion, false);
+    }
 
+    /**
+     * The branch's commits in (fromVersion, toVersion], oldest first.
+     *
+     * @param requireAllCommits throw when the log window does not reach fromVersion, instead of
+     *                          listing only the newest commits
+     */
+    @NotNull
+    List<ModificationData> collectChanges(@NotNull VcsRoot root,
+                                          @NotNull String fromVersion,
+                                          @NotNull String toVersion,
+                                          boolean requireAllCommits) throws VcsException {
         LOG.debug("Collecting changes from " + fromVersion + " to " + toVersion);
 
         // Parse commit numbers
@@ -46,10 +56,10 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
         }
 
         // Get log of commits
-        DiversionCommandExecutor executor = myVcs.createExecutorForRoot(toRoot);
+        DiversionCommandExecutor executor = myVcs.createExecutorForRoot(root);
 
         // Get branch name to checkout (to get out of detached state)
-        String branchName = toRoot.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
+        String branchName = root.getProperty(DiversionSettings.BRANCH_NAME, DiversionSettings.DEFAULT_BRANCH_NAME);
 
         // Checkout branch first (to get out of detached state if needed), discarding any local changes
         executor.checkout(branchName, true);
@@ -57,42 +67,27 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
         // Update workspace to get latest changes from remote
         executor.update();
 
-        int numCommits = toCommitNum - fromCommitNum;
-        String logOutput = executor.getLog(numCommits + DiversionSettings.LOG_FETCH_BUFFER);
+        // The log starts at the branch head, which may be past toVersion by now (a rebuild, a
+        // queued build). Commit numbers are repo-wide, so head - from bounds the number of
+        // this branch's commits to fetch.
+        int headCommitNum = DiversionLogParser.extractCommitNumber(executor.getBranchHead(branchName));
+        int numCommits = Math.max(headCommitNum, toCommitNum) - fromCommitNum;
+        String logOutput = executor.getLog(Math.min(numCommits + DiversionSettings.LOG_FETCH_BUFFER,
+                DiversionSettings.MAX_LOG_ENTRIES));
 
-        // Parse log with executor for file change detection via dv ls
         DiversionLogParser parser = new DiversionLogParser(executor);
-        List<ModificationData> allMods = parser.parse(logOutput, toRoot);
-
-        // Filter to only commits between fromVersion and currentVersion
-        List<ModificationData> filteredMods = new ArrayList<>();
-        for (ModificationData mod : allMods) {
-            try {
-                int modCommitNum = DiversionLogParser.extractCommitNumber(mod.getVersion());
-                if (modCommitNum > fromCommitNum && modCommitNum <= toCommitNum) {
-                    filteredMods.add(mod);
-                }
-            } catch (VcsException e) {
-                LOG.warn("Error extracting commit number from " + mod.getVersion() + ": " + e.getMessage());
-                // Skip commits with invalid IDs
+        if (!parser.reachesCommit(logOutput, fromCommitNum)) {
+            String gap = "The last " + DiversionSettings.MAX_LOG_ENTRIES + " commits of branch " + branchName
+                    + " do not reach " + fromVersion;
+            // A patch built from part of the commits misses their file changes. Polling must not
+            // fail here: it would retry the same range on every poll and never recover.
+            if (requireAllCommits) {
+                throw new VcsException(gap + ", so an incremental patch up to " + toVersion
+                        + " would miss files. Run a clean checkout of the build instead.");
             }
+            LOG.warn(gap + ", so older changes up to " + toVersion + " are not listed");
         }
-
-        // Sort by commit number (oldest first)
-        filteredMods.sort(new Comparator<ModificationData>() {
-            @Override
-            public int compare(ModificationData o1, ModificationData o2) {
-                try {
-                    int num1 = DiversionLogParser.extractCommitNumber(o1.getVersion());
-                    int num2 = DiversionLogParser.extractCommitNumber(o2.getVersion());
-                    return Integer.compare(num1, num2);
-                } catch (VcsException e) {
-                    return 0;
-                }
-            }
-        });
-
-        return filteredMods;
+        return parser.parse(logOutput, root, fromCommitNum, toCommitNum);
     }
 
     @NotNull

@@ -5,10 +5,11 @@ import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStreamReader;
-import java.nio.file.Files;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -17,7 +18,7 @@ import java.util.List;
  */
 public class DiversionCommandExecutor {
 
-    private static final Logger LOG = Logger.getInstance(DiversionCommandExecutor.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private static final String BRANCH_LINE_PREFIX = "branch ";
     private static final String COMMIT_LINE_PREFIX = "commit ";
@@ -55,44 +56,23 @@ public class DiversionCommandExecutor {
 
             process = pb.start();
 
-            // Read stdout
-            StringBuilder stdout = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (stdout.length() > 0) {
-                        stdout.append("\n");
-                    }
-                    stdout.append(line);
-                }
-            }
-
-            // Read stderr
-            StringBuilder stderr = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (stderr.length() > 0) {
-                        stderr.append("\n");
-                    }
-                    stderr.append(line);
-                }
-            }
+            String stdout = readOutput(process.getInputStream());
+            String stderr = readOutput(process.getErrorStream());
 
             int exitCode = process.waitFor();
 
             if (exitCode != 0) {
                 String errorMessage = "Diversion command failed with exit code " + exitCode;
-                if (stderr.length() > 0) {
-                    errorMessage += "\nStderr: " + stderr.toString();
+                if (!stderr.isEmpty()) {
+                    errorMessage += "\nStderr: " + stderr;
                 }
-                if (stdout.length() > 0) {
-                    errorMessage += "\nStdout: " + stdout.toString();
+                if (!stdout.isEmpty()) {
+                    errorMessage += "\nStdout: " + stdout;
                 }
                 throw new VcsException(errorMessage);
             }
 
-            return stdout.toString();
+            return stdout;
         } catch (Exception e) {
             if (e instanceof VcsException) {
                 throw (VcsException) e;
@@ -104,6 +84,30 @@ public class DiversionCommandExecutor {
                 process.destroy();
             }
         }
+    }
+
+    @NotNull
+    private static String readOutput(@NotNull InputStream stream) throws IOException {
+        try (InputStream in = stream) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                bytes.write(buffer, 0, read);
+            }
+            return normalizeOutput(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Turn "\r\n" line ends into "\n" and drop the final line end. A bare "\r" stays inside its
+     * line: dv prints commit messages and file names raw, and splitting on it would let them
+     * fake a commit or file line.
+     */
+    @NotNull
+    static String normalizeOutput(@NotNull String output) {
+        String text = output.replace("\r\n", "\n");
+        return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
     }
 
     /**
@@ -211,17 +215,6 @@ public class DiversionCommandExecutor {
     }
 
     /**
-     * Clone a repository to a local path
-     *
-     * @param repoId Repository ID (e.g., "dv.repo.12345")
-     * @param targetPath Local path where the repository should be cloned
-     * @throws VcsException if clone fails
-     */
-    public void cloneRepository(@NotNull String repoId, @NotNull File targetPath) throws VcsException {
-        execute("clone", repoId, targetPath.getAbsolutePath(), "--new-workspace");
-    }
-
-    /**
      * Checkout a specific commit, branch, or tag
      *
      * @param ref Reference to checkout (commit ID, branch name, etc.)
@@ -265,76 +258,12 @@ public class DiversionCommandExecutor {
     }
 
     /**
-     * Get the list of files for a commit with their status
-     * Uses 'dv ls <commitId> <filename>' which outputs JSON to a file
-     *
-     * @param commitId Commit ID to get files for
-     * @return JSON string containing file information with status codes
-     * @throws VcsException if the command fails
+     * The files a commit changed compared to its first parent, as `dv show --name-status` prints
+     * them: one "A", "M", "D" or "R" line per file, after the commit header.
      */
     @NotNull
-    public String getCommitFiles(@NotNull String commitId) throws VcsException {
-        File tempFile = null;
-        try {
-            // Create a temporary file for the output
-            tempFile = File.createTempFile("dv-ls-", ".json");
-
-            // Run dv ls <commitId> <outputFile>
-            execute("ls", commitId, tempFile.getAbsolutePath());
-
-            // Read the JSON output
-            String json = new String(Files.readAllBytes(tempFile.toPath()), "UTF-8");
-
-            return json;
-        } catch (Exception e) {
-            throw new VcsException("Failed to get file list for commit " + commitId + ": " + e.getMessage(), e);
-        } finally {
-            // Clean up temp file
-            if (tempFile != null && tempFile.exists()) {
-                tempFile.delete();
-            }
-        }
-    }
-
-    /**
-     * Check if a Diversion workspace is initialized in the working directory
-     *
-     * @return true if workspace exists, false otherwise
-     */
-    public boolean isWorkspaceInitialized() {
-        if (workingDirectory == null || !workingDirectory.exists()) {
-            return false;
-        }
-
-        // Check if .dv directory exists (workspace marker)
-        File dvDir = new File(workingDirectory, ".dv");
-        return dvDir.exists() && dvDir.isDirectory();
-    }
-
-    /**
-     * Ensure workspace is initialized, clone if necessary
-     *
-     * @param repoId Repository ID to clone if workspace doesn't exist
-     * @throws VcsException if initialization fails
-     */
-    public void ensureWorkspaceInitialized(@NotNull String repoId) throws VcsException {
-        if (isWorkspaceInitialized()) {
-            return; // Already initialized
-        }
-
-        if (workingDirectory == null) {
-            throw new VcsException("Cannot initialize workspace: working directory is not configured");
-        }
-
-        // Create working directory if it doesn't exist
-        if (!workingDirectory.exists()) {
-            if (!workingDirectory.mkdirs()) {
-                throw new VcsException("Failed to create working directory: " + workingDirectory.getAbsolutePath());
-            }
-        }
-
-        // Clone the repository
-        cloneRepository(repoId, workingDirectory);
+    public String getCommitChanges(@NotNull String commitId) throws VcsException {
+        return execute("show", commitId, "--name-status", "--color", "never");
     }
 
     /**

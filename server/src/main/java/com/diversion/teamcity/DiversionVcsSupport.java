@@ -10,6 +10,9 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.*;
 
 /**
@@ -28,7 +31,7 @@ import java.util.*;
  */
 public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules {
 
-    private static final Logger LOG = Logger.getInstance(DiversionVcsSupport.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     public DiversionVcsSupport() {
         // Default constructor
@@ -71,10 +74,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                                                    @NotNull String fromVersion,
                                                    @NotNull String currentVersion,
                                                    @NotNull CheckoutRules checkoutRules) throws VcsException {
-        // Delegate to the collect changes policy to avoid code duplication
-        RepositoryStateData fromState = RepositoryStateData.createSingleVersionState(fromVersion);
-        RepositoryStateData toState = RepositoryStateData.createSingleVersionState(currentVersion);
-        return getCollectChangesPolicy().collectChanges(root, fromState, toState, checkoutRules);
+        return getCollectChangesPolicy().collectChanges(root, fromVersion, currentVersion, true);
     }
 
     /**
@@ -147,10 +147,13 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         if (files == null) return;
 
         for (File file : files) {
-            // Skip .dv directory
-            if (file.getName().equals(".dv")) continue;
+            // The workspace marker must not reach agents: dv run there would attach to the
+            // server's workspace.
+            if (file.getName().equalsIgnoreCase(DiversionSettings.WORKSPACE_MARKER)) continue;
 
             String filePath = relativePath.isEmpty() ? file.getName() : relativePath + "/" + file.getName();
+
+            if (isSymbolicLink(file, filePath)) continue;
 
             if (file.isDirectory()) {
                 addDirectoryToPatch(file, filePath, builder, checkoutRules);
@@ -158,7 +161,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
                     // Create a relative File object for the patch (not the absolute file)
                     File relativeFile = new File(filePath);
-                    builder.createBinaryFile(relativeFile, filePath, fis, file.length());
+                    builder.createBinaryFile(relativeFile, null, fis, file.length());
                 } catch (Exception e) {
                     throw new VcsException("Failed to add file to patch: " + filePath, e);
                 }
@@ -175,6 +178,9 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
 
         // Process each modification - checkout once per commit, not once per file
         for (ModificationData mod : changes) {
+            if (mod.getChanges().isEmpty()) {
+                continue;
+            }
             executor.checkout(mod.getVersion(), true);
 
             for (VcsChange change : mod.getChanges()) {
@@ -183,12 +189,15 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 switch (change.getType()) {
                     case ADDED:
                         File addedFile = new File(workingDir, filePath);
+                        if (!isReadableInside(new File(workingDir), addedFile, filePath)) {
+                            break;
+                        }
                         if (!addedFile.isFile()) {
                             LOG.warn("Diversion.buildIncrementalPatch: skipping non-file ADDED entry: " + filePath);
                             break;
                         }
                         try (java.io.FileInputStream fis = new java.io.FileInputStream(addedFile)) {
-                            builder.createBinaryFile(new File(filePath), filePath, fis, addedFile.length());
+                            builder.createBinaryFile(new File(filePath), null, fis, addedFile.length());
                         } catch (Exception e) {
                             throw new VcsException("Failed to add file: " + filePath, e);
                         }
@@ -204,12 +213,15 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
 
                     case CHANGED:
                         File changedFile = new File(workingDir, filePath);
+                        if (!isReadableInside(new File(workingDir), changedFile, filePath)) {
+                            break;
+                        }
                         if (!changedFile.isFile()) {
                             LOG.warn("Diversion.buildIncrementalPatch: skipping non-file CHANGED entry: " + filePath);
                             break;
                         }
                         try (java.io.FileInputStream fis = new java.io.FileInputStream(changedFile)) {
-                            builder.changeOrCreateBinaryFile(new File(filePath), filePath, fis, changedFile.length());
+                            builder.changeOrCreateBinaryFile(new File(filePath), null, fis, changedFile.length());
                         } catch (Exception e) {
                             throw new VcsException("Failed to change file: " + filePath, e);
                         }
@@ -217,6 +229,45 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 }
             }
         }
+    }
+
+    /**
+     * True for a symbolic link, which must not go into a patch: it can point anywhere on the
+     * server, for example at dv's credentials, and the patch would send that file to agents.
+     */
+    private static boolean isSymbolicLink(@NotNull File file, @NotNull String filePath) {
+        if (!Files.isSymbolicLink(file.toPath())) {
+            return false;
+        }
+        LOG.warn("Diversion.buildPatch: skipping symbolic link: " + filePath);
+        return true;
+    }
+
+    /**
+     * False when the file is outside the working directory or any folder on its path, or the
+     * file itself, is a symbolic link: a link can point at dv's credentials or anywhere on the
+     * server. A missing file returns true, so callers report it.
+     */
+    static boolean isReadableInside(@NotNull File workingDir, @NotNull File file, @NotNull String filePath) {
+        Path root = workingDir.toPath().toAbsolutePath().normalize();
+        Path target = file.toPath().toAbsolutePath().normalize();
+        if (!target.startsWith(root) || target.equals(root)) {
+            LOG.warn("Diversion.buildPatch: skipping file outside the working directory: " + filePath);
+            return false;
+        }
+        Path current = root;
+        for (Path segment : root.relativize(target)) {
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                LOG.warn("Diversion.buildPatch: skipping " + filePath + ": " + root.relativize(current)
+                        + " is a symbolic link");
+                return false;
+            }
+            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                return true;
+            }
+        }
+        return true;
     }
 
     @Nullable
@@ -320,6 +371,13 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                             "Diversion executable path is required"));
                 }
 
+                // Change detection runs dv in this clone in both checkout modes.
+                String workingDir = properties.get(DiversionSettings.WORKING_DIRECTORY);
+                if (workingDir == null || workingDir.trim().isEmpty()) {
+                    errors.add(new InvalidProperty(DiversionSettings.WORKING_DIRECTORY,
+                            "Working directory is required: a dedicated clone of the repository on the TeamCity server"));
+                }
+
                 return errors;
             }
         };
@@ -359,9 +417,9 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         }
     }
 
-    // Helper method to create command executor
+    // Helper method to create command executor; tests override it to fake dv
     @NotNull
-    private DiversionCommandExecutor createExecutor(@NotNull VcsRoot root) {
+    DiversionCommandExecutor createExecutor(@NotNull VcsRoot root) {
         String dvPath = root.getProperty(DiversionSettings.DV_EXECUTABLE_PATH,
                 DiversionSettings.DEFAULT_DV_EXECUTABLE);
         String workingDir = root.getProperty(DiversionSettings.WORKING_DIRECTORY);

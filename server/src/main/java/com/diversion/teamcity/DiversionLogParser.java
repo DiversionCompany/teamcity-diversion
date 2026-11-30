@@ -1,8 +1,5 @@
 package com.diversion.teamcity;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.intellij.openapi.diagnostic.Logger;
 import jetbrains.buildServer.vcs.ModificationData;
 import jetbrains.buildServer.vcs.VcsChange;
@@ -15,8 +12,9 @@ import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,14 +23,13 @@ import java.util.regex.Pattern;
  */
 public class DiversionLogParser {
 
-    private static final Logger LOG = Logger.getInstance(DiversionLogParser.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private final DiversionCommandExecutor executor;
-    private final Gson gson;
     private final SimpleDateFormat dateFormat;
 
     // Pattern: commit dv.commit.7 (dv.branch.1)
-    private static final Pattern COMMIT_PATTERN = Pattern.compile("^commit\\s+(dv\\.commit\\.\\d+)\\s+\\(([^)]+)\\)");
+    private static final Pattern COMMIT_PATTERN = Pattern.compile("^commit\\s+(dv\\.commit\\.(\\d+))\\s+\\(([^)]+)\\)");
 
     // Pattern: Author: Chris Ashworth <cashworth@gmail.com>
     private static final Pattern AUTHOR_PATTERN = Pattern.compile("^Author:\\s+([^<]+)<([^>]+)>");
@@ -40,232 +37,276 @@ public class DiversionLogParser {
     // Pattern: Date:   10-31-2025 09:36:28
     private static final Pattern DATE_PATTERN = Pattern.compile("^Date:\\s+(.+)");
 
-    // Status values from dv ls JSON output
-    private static final int STATUS_INTACT = 1;
-    private static final int STATUS_ADDED = 2;
-    private static final int STATUS_MODIFIED = 3;
-    private static final int STATUS_DELETED = 4;
+    private static final Pattern COMMIT_ID_PATTERN = Pattern.compile("dv\\.commit\\.(\\d+)");
+
+    // Lines of `dv show --name-status`: "A\tpath", "M\tpath", "D\tpath", "R\told -> new"
+    private static final Pattern NAME_STATUS_PATTERN = Pattern.compile("^([ADM])\\t(.+)$");
+    private static final Pattern RENAME_PATTERN = Pattern.compile("^R\\t(.+?) -> (.+)$");
+    private static final String NO_CHANGES_LINE = "No changes detected";
+    private static final Pattern DRIVE_PATTERN = Pattern.compile("^[A-Za-z]:");
 
     /**
-     * Constructor
-     * @param executor Command executor for running dv ls to get file changes
+     * @param executor Command executor for running `dv show` to get file changes
      */
-    public DiversionLogParser(@Nullable DiversionCommandExecutor executor) {
+    public DiversionLogParser(@NotNull DiversionCommandExecutor executor) {
         this.executor = executor;
-        this.gson = new Gson();
         this.dateFormat = new SimpleDateFormat("MM-dd-yyyy HH:mm:ss");
     }
 
     /**
-     * Parse log output into list of modifications
-     *
-     * @param logOutput Output from 'dv log' command
-     * @param root VCS root for the modifications
-     * @return List of modifications
-     * @throws VcsException if parsing fails
+     * Parse `dv log` output of one branch (newest first) into modifications, oldest first.
+     * Only commits numbered in (fromCommitExclusive, toCommitInclusive] are returned, so file
+     * changes are fetched only for those. A commit's parent is the next older commit in the log.
      */
     @NotNull
-    public List<ModificationData> parse(@NotNull String logOutput, @NotNull VcsRoot root) throws VcsException {
+    public List<ModificationData> parse(@NotNull String logOutput,
+                                        @NotNull VcsRoot root,
+                                        int fromCommitExclusive,
+                                        int toCommitInclusive) throws VcsException {
+        List<CommitHeader> headers = parseHeaders(logOutput);
         List<ModificationData> modifications = new ArrayList<>();
-        String[] lines = logOutput.split("\n");
+        for (int i = headers.size() - 1; i >= 0; i--) {
+            CommitHeader header = headers.get(i);
+            if (header.number <= fromCommitExclusive || header.number > toCommitInclusive) {
+                continue;
+            }
+            String parentId = i + 1 < headers.size() ? headers.get(i + 1).commitId : null;
+            modifications.add(createModification(header, parentId, root));
+        }
+        return modifications;
+    }
 
-        String commitId = null;
-        String branchId = null;
-        String authorName = null;
-        String authorEmail = null;
-        Date date = null;
-        StringBuilder message = new StringBuilder();
-        boolean inMessage = false;
+    /** True when the log reaches back to fromCommitExclusive, so no commit in range was cut off. */
+    public boolean reachesCommit(@NotNull String logOutput, int fromCommitExclusive) throws VcsException {
+        List<CommitHeader> headers = parseHeaders(logOutput);
+        return !headers.isEmpty() && headers.get(headers.size() - 1).number <= fromCommitExclusive;
+    }
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+    @NotNull
+    private List<CommitHeader> parseHeaders(@NotNull String logOutput) throws VcsException {
+        List<CommitHeader> headers = new ArrayList<>();
+        CommitHeader current = null;
 
-            // Check for commit line
+        for (String line : logOutput.split("\n")) {
             Matcher commitMatcher = COMMIT_PATTERN.matcher(line);
             if (commitMatcher.matches()) {
-                // Save previous commit if exists
-                if (commitId != null) {
-                    modifications.add(createModification(commitId, authorName, authorEmail, date, message.toString().trim(), root));
-                }
-
-                // Start new commit
-                commitId = commitMatcher.group(1);
-                branchId = commitMatcher.group(2);
-                authorName = null;
-                authorEmail = null;
-                date = null;
-                message = new StringBuilder();
-                inMessage = false;
+                current = new CommitHeader(commitMatcher.group(1), Integer.parseInt(commitMatcher.group(2)));
+                headers.add(current);
+                continue;
+            }
+            if (current == null) {
                 continue;
             }
 
-            // Check for author line
             Matcher authorMatcher = AUTHOR_PATTERN.matcher(line);
             if (authorMatcher.matches()) {
-                authorName = authorMatcher.group(1).trim();
-                authorEmail = authorMatcher.group(2).trim();
+                current.authorName = authorMatcher.group(1).trim();
+                current.authorEmail = authorMatcher.group(2).trim();
                 continue;
             }
 
-            // Check for date line
             Matcher dateMatcher = DATE_PATTERN.matcher(line);
             if (dateMatcher.matches()) {
                 String dateStr = dateMatcher.group(1).trim();
                 try {
-                    date = dateFormat.parse(dateStr);
+                    current.date = dateFormat.parse(dateStr);
                 } catch (ParseException e) {
                     throw new VcsException("Failed to parse date: " + dateStr, e);
                 }
-                inMessage = true; // Next non-empty lines are the message
+                current.inMessage = true; // the commit message follows the date line
                 continue;
             }
 
-            // Collect commit message (after date line, usually indented)
-            if (inMessage && !line.trim().isEmpty()) {
-                if (message.length() > 0) {
-                    message.append("\n");
+            if (current.inMessage && !line.trim().isEmpty()) {
+                if (current.message.length() > 0) {
+                    current.message.append("\n");
                 }
-                message.append(line.trim());
+                current.message.append(line.trim());
             }
         }
-
-        // Don't forget the last commit
-        if (commitId != null) {
-            modifications.add(createModification(commitId, authorName, authorEmail, date, message.toString().trim(), root));
-        }
-
-        return modifications;
+        return headers;
     }
 
     @NotNull
-    private ModificationData createModification(
-            @NotNull String commitId,
-            @NotNull String authorName,
-            @NotNull String authorEmail,
-            @NotNull Date date,
-            @NotNull String message,
-            @NotNull VcsRoot root) {
-
-        // TeamCity 2023.11 ModificationData constructor signature:
-        // ModificationData(Date vcsDate, List<VcsChange> changes, String description,
-        //                  String userName, VcsRoot root, String version, String displayVersion)
-
-        // Try to get actual file changes using dv ls
-        List<VcsChange> changes = new ArrayList<>();
-        if (executor != null) {
-            try {
-                // Get file list with status from dv ls <commitId> <tempfile>
-                String filesJson = executor.getCommitFiles(commitId);
-                JsonObject filesObject = gson.fromJson(filesJson, JsonObject.class);
-
-                // Parse each file entry
-                for (Map.Entry<String, JsonElement> entry : filesObject.entrySet()) {
-                    String path = entry.getKey();
-                    JsonObject fileInfo = entry.getValue().getAsJsonObject();
-
-                    // Get status (1=INTACT, 2=ADDED, 3=MODIFIED, 4=DELETED)
-                    int status = fileInfo.has("status") ? fileInfo.get("status").getAsInt() : STATUS_INTACT;
-
-                    // Only include changed files (not INTACT)
-                    if (status != STATUS_INTACT) {
-                        // Convert Diversion status to TeamCity VcsChange.Type
-                        VcsChange.Type changeType;
-                        switch (status) {
-                            case STATUS_ADDED:
-                                changeType = VcsChange.Type.ADDED;
-                                break;
-                            case STATUS_DELETED:
-                                changeType = VcsChange.Type.REMOVED;
-                                break;
-                            case STATUS_MODIFIED:
-                            default:
-                                changeType = VcsChange.Type.CHANGED;
-                                break;
-                        }
-
-                        // Calculate parent commit ID (commitNumber - 1) for before/after revisions
-                        int commitNum = extractCommitNumber(commitId);
-                        String parentCommitId = commitNum > 1 ? "dv.commit." + (commitNum - 1) : null;
-
-                        // For ADDED files, there is no before revision
-                        // For DELETED files, there is no after revision
-                        // For MODIFIED files, both revisions exist
-                        String beforeRev = (status == STATUS_ADDED) ? null : parentCommitId;
-                        String afterRev = (status == STATUS_DELETED) ? null : commitId;
-
-                        changes.add(new VcsChange(
-                                changeType,
-                                changeType.name().toLowerCase() + ": " + path,  // description
-                                path,  // file name
-                                path,  // relative file name
-                                beforeRev,  // before revision
-                                afterRev    // after revision
-                        ));
-                    }
-                }
-            } catch (Exception e) {
-                // If dv ls fails, fall back to generic message
-                LOG.warn("Failed to get file changes for commit " + commitId + ": " + e.getMessage(), e);
-
-                String parentCommitId = null;
-                try {
-                    int commitNum = extractCommitNumber(commitId);
-                    parentCommitId = commitNum > 1 ? "dv.commit." + (commitNum - 1) : null;
-                } catch (VcsException ex) {
-                    // Ignore, leave parentCommitId as null
-                }
-
-                changes.add(new VcsChange(
-                        VcsChange.Type.CHANGED,
-                        "Changes detected (file list unavailable: " + e.getMessage() + ")",
-                        "(changes detected)",
-                        "(changes detected)",
-                        parentCommitId,
-                        commitId
-                ));
-            }
-        }
-
-        // If no executor or no changes found, add generic entry
-        if (changes.isEmpty()) {
-            String parentCommitId = null;
-            try {
-                int commitNum = extractCommitNumber(commitId);
-                parentCommitId = commitNum > 1 ? "dv.commit." + (commitNum - 1) : null;
-            } catch (VcsException ex) {
-                // Ignore, leave parentCommitId as null
-            }
-
-            changes.add(new VcsChange(
-                    VcsChange.Type.CHANGED,
-                    "Changes have been detected, specific changes are not available at present",
-                    "(changes detected)",
-                    "(changes detected)",
-                    parentCommitId,
-                    commitId
-            ));
-        }
+    private ModificationData createModification(@NotNull CommitHeader header,
+                                                @Nullable String parentId,
+                                                @NotNull VcsRoot root) throws VcsException {
+        // A failure here must reach TeamCity, which retries: a placeholder change would be
+        // stored for good, and server-side patches would silently miss the commit's files.
+        List<VcsChange> changes = parseNameStatus(executor.getCommitChanges(header.commitId), header.commitId, parentId);
 
         return new ModificationData(
-                date,                                    // vcsDate
-                changes,                                 // changes
-                message,                                 // description
-                authorName + " <" + authorEmail + ">",  // userName
-                root,                                    // VcsRoot
-                commitId,                                // version
-                commitId                                 // displayVersion
+                header.date,                                          // vcsDate
+                changes,                                              // changes
+                header.message.toString(),                            // description
+                header.authorName + " <" + header.authorEmail + ">",  // userName
+                root,                                                 // VcsRoot
+                header.commitId,                                      // version
+                header.commitId                                       // displayVersion
         );
+    }
+
+    /**
+     * Convert `dv show <commit> --name-status` output into TeamCity changes. A rename becomes a
+     * removal of the old path plus an addition of the new one. Folder entries are dropped: dv
+     * also lists every file under a changed folder, and the folder is not a file to patch.
+     * All removals come first, so a patch applied in order never deletes a file that a rename
+     * swap or chain (a -> b, b -> c) adds back.
+     */
+    @NotNull
+    static List<VcsChange> parseNameStatus(@NotNull String showOutput,
+                                           @NotNull String commitId,
+                                           @Nullable String parentId) throws VcsException {
+        List<VcsChange> changes = new ArrayList<>();
+        boolean sawNoChanges = false;
+        for (String line : showOutput.split("\n")) {
+            if (line.equals(NO_CHANGES_LINE)) {
+                sawNoChanges = true;
+                continue;
+            }
+            Matcher rename = RENAME_PATTERN.matcher(line);
+            if (rename.matches()) {
+                addChange(changes, VcsChange.Type.REMOVED, rename.group(1), parentId, null);
+                addChange(changes, VcsChange.Type.ADDED, rename.group(2), null, commitId);
+                continue;
+            }
+            Matcher matcher = NAME_STATUS_PATTERN.matcher(line);
+            if (!matcher.matches()) {
+                continue;
+            }
+            String path = matcher.group(2);
+            switch (matcher.group(1)) {
+                case "A":
+                    addChange(changes, VcsChange.Type.ADDED, path, null, commitId);
+                    break;
+                case "D":
+                    addChange(changes, VcsChange.Type.REMOVED, path, parentId, null);
+                    break;
+                default:
+                    addChange(changes, VcsChange.Type.CHANGED, path, parentId, commitId);
+                    break;
+            }
+        }
+
+        if (changes.isEmpty() && !sawNoChanges) {
+            // dv versions without --name-status print only the commit header.
+            throw new VcsException("'dv show " + commitId + " --name-status' printed no file list. The TeamCity"
+                    + " server needs a dv version that supports 'dv show --name-status' (late March 2026 or"
+                    + " later). Update dv on the server.");
+        }
+        return removalsFirst(withoutFolderEntries(changes));
+    }
+
+    private static void addChange(@NotNull List<VcsChange> changes,
+                                  @NotNull VcsChange.Type type,
+                                  @NotNull String path,
+                                  @Nullable String beforeRevision,
+                                  @Nullable String afterRevision) {
+        // Paths come from dv output, which prints file names raw: a name with a newline can
+        // fake a line, so never let a path leave the checkout directory.
+        if (!isSafeRelativePath(path)) {
+            LOG.warn("Skipping unsafe path from dv show output: " + path);
+            return;
+        }
+        changes.add(new VcsChange(type, type.name().toLowerCase() + ": " + path, path, path,
+                beforeRevision, afterRevision));
+    }
+
+    static boolean isSafeRelativePath(@NotNull String path) {
+        if (path.startsWith("/") || path.startsWith("\\") || DRIVE_PATTERN.matcher(path).lookingAt()) {
+            return false;
+        }
+        for (String segment : path.split("[/\\\\]", -1)) {
+            // ".diversion" is the workspace marker: dv on an agent would attach to the server's workspace.
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")
+                    || segment.equalsIgnoreCase(DiversionSettings.WORKSPACE_MARKER)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Drop entries that are folders on their own side of the change. A removed path is a folder
+     * when other removed paths are under it; an added path when other added or changed paths
+     * are under it. So "D dir/a.txt" + "A dir" keeps the new file "dir".
+     */
+    @NotNull
+    private static List<VcsChange> withoutFolderEntries(@NotNull List<VcsChange> changes) {
+        Set<String> removedFolders = new HashSet<>();
+        Set<String> writtenFolders = new HashSet<>();
+        for (VcsChange change : changes) {
+            addParentFolders(change.getRelativeFileName(),
+                    change.getType() == VcsChange.Type.REMOVED ? removedFolders : writtenFolders);
+        }
+        List<VcsChange> files = new ArrayList<>();
+        for (VcsChange change : changes) {
+            String path = change.getRelativeFileName();
+            boolean isFolder;
+            switch (change.getType()) {
+                case REMOVED:
+                    isFolder = removedFolders.contains(path);
+                    break;
+                case ADDED:
+                    isFolder = writtenFolders.contains(path);
+                    break;
+                default:
+                    // A changed path exists on both sides, so anything under it makes it a folder.
+                    isFolder = removedFolders.contains(path) || writtenFolders.contains(path);
+                    break;
+            }
+            if (!isFolder) {
+                files.add(change);
+            }
+        }
+        return files;
+    }
+
+    private static void addParentFolders(@NotNull String path, @NotNull Set<String> folders) {
+        for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+            folders.add(path.substring(0, slash));
+        }
+    }
+
+    @NotNull
+    private static List<VcsChange> removalsFirst(@NotNull List<VcsChange> changes) {
+        List<VcsChange> ordered = new ArrayList<>();
+        for (VcsChange change : changes) {
+            if (change.getType() == VcsChange.Type.REMOVED) {
+                ordered.add(change);
+            }
+        }
+        for (VcsChange change : changes) {
+            if (change.getType() != VcsChange.Type.REMOVED) {
+                ordered.add(change);
+            }
+        }
+        return ordered;
     }
 
     /**
      * Extract numeric commit number from commit ID (e.g., "dv.commit.7" -> 7)
      */
     public static int extractCommitNumber(@NotNull String commitId) throws VcsException {
-        Pattern pattern = Pattern.compile("dv\\.commit\\.(\\d+)");
-        Matcher matcher = pattern.matcher(commitId);
+        Matcher matcher = COMMIT_ID_PATTERN.matcher(commitId);
         if (matcher.matches()) {
             return Integer.parseInt(matcher.group(1));
         }
         throw new VcsException("Invalid commit ID format: " + commitId);
+    }
+
+    private static final class CommitHeader {
+        final String commitId;
+        final int number;
+        String authorName = "";
+        String authorEmail = "";
+        Date date = new Date(0);
+        final StringBuilder message = new StringBuilder();
+        boolean inMessage = false;
+
+        CommitHeader(@NotNull String commitId, int number) {
+            this.commitId = commitId;
+            this.number = number;
+        }
     }
 }

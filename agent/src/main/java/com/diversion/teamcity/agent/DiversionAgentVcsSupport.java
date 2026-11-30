@@ -13,6 +13,7 @@ import org.jetbrains.annotations.NotNull;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -187,7 +188,7 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
             // Consume output
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 while (reader.readLine() != null) {
                     // Just consume the output
                 }
@@ -224,21 +225,21 @@ public class DiversionAgentVcsSupport extends AgentVcsSupport implements UpdateB
 
             Process process = pb.start();
 
-            // Stream output to build log
-            StringBuilder output = new StringBuilder();
+            DvOutputFilter output = new DvOutputFilter(System::currentTimeMillis);
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    logger.message("  " + line);
-                    output.append(line).append("\n");
+                    if (output.accept(line)) {
+                        logger.message("  " + line);
+                    }
                 }
             }
 
             int exitCode = process.waitFor();
             if (exitCode != 0) {
                 throw new VcsException("Diversion command failed with exit code " + exitCode +
-                    "\nOutput: " + output.toString());
+                    "\nLast output lines:\n" + output.lastLines());
             }
 
         } catch (Exception e) {
