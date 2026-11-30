@@ -53,9 +53,6 @@ jobs:
       - name: Install dvt
         run: ./live-test/windows/install-dvt.ps1
 
-      - name: Start TeamCity
-        run: ./live-test/windows/start-teamcity.ps1 -PluginZip build/target/teamcity-diversion-vcs.zip
-
       - name: Check for the Diversion token
         id: gate
         env:
@@ -75,11 +72,13 @@ jobs:
           DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
         run: ./live-test/windows/test-repo.ps1 -Action Create
 
-      - name: Diversion tests
-        if: steps.gate.outputs.run == 'true'
+      # One step: on Windows the runner ends every process that a step started when the step ends,
+      # so TeamCity must run in the same step as the tests.
+      - name: Start TeamCity and run the Diversion tests
         env:
           DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
-        run: ./live-test/windows/run-diversion-tests.ps1
+          RUN_DIVERSION_TESTS: ${{ steps.gate.outputs.run }}
+        run: ./live-test/windows/run-all.ps1 -PluginZip build/target/teamcity-diversion-vcs.zip
 
       # Runs also when the tests fail. The repo ID comes from GITHUB_ENV, set right after create.
       - name: Delete the test repo

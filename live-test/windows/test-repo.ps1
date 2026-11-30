@@ -30,10 +30,19 @@ if ($Action -eq 'Create') {
 }
 
 $repoId = $env:DV_TEST_REPO_ID
-if (-not $repoId) {
+if ($repoId) {
+    Invoke-RestMethod -Method DELETE -Uri "$apiUrl/repos/$repoId" -Headers $headers | Out-Null
+    Write-Output "Asked to delete repo $repoId"
+} else {
     Write-Output 'No test repo to delete'
-    exit 0
 }
-Invoke-RestMethod -Method DELETE -Uri "$apiUrl/repos/$repoId" -Headers $headers | Out-Null
-Write-Output "Deleted repo $repoId"
+
+# Lists the test repos that the token's user can still see. Deletion runs in the background, so
+# the repo of this run can stay in the list for a short time.
+Start-Sleep -Seconds 10
+$listed = Invoke-RestMethod -Uri "$apiUrl/repos" -Headers $headers
+$items = if ($listed.PSObject.Properties['items']) { @($listed.items) } else { @($listed) }
+$left = @($items | Where-Object { $_.PSObject.Properties['repo_name'] -and $_.repo_name -like 'tc-win-live-*' })
+Write-Output "Test repos still listed: $($left.Count)"
+$left | ForEach-Object { Write-Output "  $($_.repo_name) ($($_.repo_id))" }
 exit 0
