@@ -5,6 +5,7 @@ import jetbrains.buildServer.controllers.AuthorizationInterceptor;
 import jetbrains.buildServer.controllers.BaseController;
 import jetbrains.buildServer.serverSide.SBuildServer;
 import jetbrains.buildServer.serverSide.SBuildType;
+import jetbrains.buildServer.serverSide.SecurityContextEx;
 import jetbrains.buildServer.vcs.OperationRequestor;
 import jetbrains.buildServer.vcs.SVcsRoot;
 import jetbrains.buildServer.vcs.VcsManager;
@@ -23,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.function.Function;
 
 /**
  * Receives Diversion webhooks at {@code <TeamCity URL>/app/diversion/webhook}. Diversion cannot
@@ -33,19 +36,48 @@ public class DiversionWebhookController extends BaseController {
 
     static final String PATH = "/app/diversion/webhook";
 
+    /** Runs work with the system's rights. Tests replace it. */
+    interface SystemAccess {
+        <T> T call(@NotNull Callable<T> work) throws Exception;
+    }
+
     private final VcsManager vcsManager;
+    private final SystemAccess systemAccess;
     private final DiversionWebhookHandler handler = new DiversionWebhookHandler();
 
     public DiversionWebhookController(@NotNull SBuildServer server,
                                       @NotNull WebControllerManager webControllerManager,
                                       @NotNull AuthorizationInterceptor authorizationInterceptor,
-                                      @NotNull VcsManager vcsManager) {
+                                      @NotNull VcsManager vcsManager,
+                                      @NotNull SecurityContextEx securityContext) {
         super(server);
         this.vcsManager = vcsManager;
+        this.systemAccess = systemAccess(securityContext);
         webControllerManager.registerController(PATH, this);
         authorizationInterceptor.addPathNotRequiringAuth(PATH);
         server.registerExtension(CsrfCheck.class, DiversionWebhookCsrfCheck.class.getName(),
                 new DiversionWebhookCsrfCheck());
+    }
+
+    DiversionWebhookController(@NotNull VcsManager vcsManager, @NotNull SystemAccess systemAccess) {
+        this.vcsManager = vcsManager;
+        this.systemAccess = systemAccess;
+    }
+
+    @NotNull
+    private static SystemAccess systemAccess(@NotNull SecurityContextEx securityContext) {
+        return new SystemAccess() {
+            @Override
+            public <T> T call(@NotNull Callable<T> work) throws Exception {
+                try {
+                    return securityContext.runAsSystem(work::call);
+                } catch (Exception | Error e) {
+                    throw e;
+                } catch (Throwable t) {
+                    throw new IllegalStateException(t);
+                }
+            }
+        };
     }
 
     @Nullable
@@ -57,7 +89,7 @@ public class DiversionWebhookController extends BaseController {
             answer = new DiversionWebhookHandler.Answer(405, "{\"error\":\"Use POST\"}");
         } else {
             try (InputStream body = request.getInputStream()) {
-                answer = handler.handle(request::getHeader, body, this::listeners, System.currentTimeMillis() / 1000);
+                answer = answer(request::getHeader, body, System.currentTimeMillis() / 1000);
             }
         }
         byte[] bytes = answer.body.getBytes(StandardCharsets.UTF_8);
@@ -69,6 +101,16 @@ public class DiversionWebhookController extends BaseController {
             out.write(bytes);
         }
         return null;
+    }
+
+    /**
+     * The request has no TeamCity user, and TeamCity shows such a user no build configurations.
+     * The signature check inside decides what the request may do.
+     */
+    @NotNull
+    DiversionWebhookHandler.Answer answer(@NotNull Function<String, String> header, @NotNull InputStream body,
+                                          long nowSeconds) throws Exception {
+        return systemAccess.call(() -> handler.handle(header, body, this::listeners, nowSeconds));
     }
 
     /** Each build configuration that uses a Diversion VCS root with a webhook secret, with the root's values resolved. */

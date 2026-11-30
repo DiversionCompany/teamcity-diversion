@@ -30,6 +30,19 @@
             <type>war</type>
             <scope>provided</scope>
         </dependency>
+        <!-- SecurityContextEx.runAsSystem: the webhook request has no TeamCity user. Not bundled. -->
+        <dependency>
+            <groupId>org.jetbrains.teamcity.internal</groupId>
+            <artifactId>server</artifactId>
+            <version>${teamcity.version}</version>
+            <scope>provided</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <dependency>
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
