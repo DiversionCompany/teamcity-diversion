@@ -44,6 +44,7 @@ public class DiversionVcsSupportTest {
         VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
         File cache = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
         write(new File(cache, "a.txt"));
+        markComplete(cache);
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
 
         FakeVcsSupport.create(new FakeApi(), checkout).buildPatch(root, null, "dv.commit.5", builder, CheckoutRules.DEFAULT);
@@ -142,6 +143,10 @@ public class DiversionVcsSupportTest {
         List<String> writes = new ArrayList<>(builder.calls.subList(2, builder.calls.size()));
         Collections.sort(writes);
         assertEquals(Arrays.asList("change A.txt mode=null = A.txt", "change same.txt mode=null = same.txt"), writes);
+    }
+
+    private static void markComplete(File cache) throws java.io.IOException {
+        java.nio.file.Files.write(ServerCheckout.completeMarker(cache).toPath(), new byte[0]);
     }
 
     @Test

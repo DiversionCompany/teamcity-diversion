@@ -11,13 +11,19 @@ import jetbrains.buildServer.vcs.VcsRoot;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -37,16 +43,32 @@ class ServerCheckout {
         void run(@NotNull File dir) throws VcsException;
     }
 
+    /** Next to each cache dir; written only after a download into the dir ends well. */
+    static final String COMPLETE_MARKER_SUFFIX = ".complete";
+
     // One lock per cache dir: a second build must not change files while a patch reads them, and
     // the cleanup must not delete a dir in use.
     private static final ConcurrentMap<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    // One cleanup at a time, never on a build's thread: deleting a large dir takes long.
+    private static final ExecutorService CLEANUP = Executors.newSingleThreadExecutor(work -> {
+        Thread thread = new Thread(work, "Diversion cache cleanup");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final File cachesDir;
     private final DvCheckout.Runner runner;
+    private final Executor cleanupExecutor;
+    private final AtomicBoolean cleanupQueued = new AtomicBoolean();
 
     ServerCheckout(@NotNull File cachesDir, @NotNull DvCheckout.Runner runner) {
+        this(cachesDir, runner, CLEANUP);
+    }
+
+    ServerCheckout(@NotNull File cachesDir, @NotNull DvCheckout.Runner runner, @NotNull Executor cleanupExecutor) {
         this.cachesDir = cachesDir;
         this.runner = runner;
+        this.cleanupExecutor = cleanupExecutor;
     }
 
     /** Downloads the commit into the root's cache dir, then runs the work while no other build changes the dir. */
@@ -58,22 +80,50 @@ class ServerCheckout {
         List<String> patterns = DvCli.sourcePatterns(rules);
         File dir = cacheDir(root, repoId, patterns);
         ReentrantLock lock = lock(dir);
-        lock.lock();
         try {
-            // A new or deleted dir: dv's record of an earlier download there must not be trusted.
-            boolean repair = !dir.isDirectory();
-            touch(dir);
+            lock.lockInterruptibly();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new VcsException("Stopped while waiting for another checkout of the cache dir " + dir);
+        }
+        try {
+            // Without the marker, the dir is new, partly deleted, or a download there never ended
+            // well: dv's record of earlier downloads must not be trusted.
+            File marker = completeMarker(dir);
+            boolean repair = !marker.isFile();
+            deleteMarker(marker);
             // Patches read every file, so TedFS stubs would be of no use here.
             DvCheckout.signInAndDownload(runner, DiversionSettings.dvExecutable(root), token,
                     DiversionSettings.trimToNull(root.getProperty(DiversionSettings.SERVER_ADDRESS)),
                     dir, repoId, commitId, patterns, repair, true,
                     line -> LOG.info("Diversion dv: " + line));
-            work.run(dir);
+            writeMarker(marker);
             touch(dir);
+            work.run(dir);
         } finally {
             lock.unlock();
         }
-        deleteUnusedCacheDirs(System.currentTimeMillis());
+        scheduleCleanup();
+    }
+
+    @NotNull
+    static File completeMarker(@NotNull File dir) {
+        return new File(dir.getParentFile(), dir.getName() + COMPLETE_MARKER_SUFFIX);
+    }
+
+    private void scheduleCleanup() {
+        if (!cleanupQueued.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            cleanupExecutor.execute(() -> {
+                cleanupQueued.set(false);
+                deleteUnusedCacheDirs(System.currentTimeMillis());
+            });
+        } catch (RuntimeException e) {
+            cleanupQueued.set(false);
+            LOG.warn("Diversion: could not start the cache cleanup: " + e.getMessage());
+        }
     }
 
     /**
@@ -93,7 +143,7 @@ class ServerCheckout {
             return;
         }
         for (File dir : dirs) {
-            if (!dir.getName().startsWith(CACHE_DIR_PREFIX) || !isUnused(dir, nowMillis)) {
+            if (!dir.isDirectory() || !dir.getName().startsWith(CACHE_DIR_PREFIX) || !isUnused(dir, nowMillis)) {
                 continue;
             }
             ReentrantLock lock = lock(dir);
@@ -104,9 +154,11 @@ class ServerCheckout {
                 // Checked again under the lock: a checkout may have used it since.
                 if (isUnused(dir, nowMillis)) {
                     LOG.info("Diversion: deleting the cache dir " + dir + ", unused for 14 days");
+                    // The marker goes first: a delete that stops halfway leaves a dir that needs --repair.
+                    Files.deleteIfExists(completeMarker(dir).toPath());
                     DirCleaner.delete(dir.toPath());
                 }
-            } catch (VcsException e) {
+            } catch (VcsException | IOException e) {
                 LOG.warn("Diversion: could not delete the unused cache dir " + dir + ": " + e.getMessage());
             } finally {
                 lock.unlock();
@@ -119,11 +171,24 @@ class ServerCheckout {
         return lastUsed != 0 && nowMillis - lastUsed > UNUSED_CACHE_MILLIS;
     }
 
-    /** dv writes inside the dir without changing its time, so each checkout marks the dir as used. */
-    private static void touch(@NotNull File dir) throws VcsException {
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            throw new VcsException("Could not create the cache dir " + dir);
+    private static void deleteMarker(@NotNull File marker) throws VcsException {
+        try {
+            Files.deleteIfExists(marker.toPath());
+        } catch (IOException e) {
+            throw new VcsException("Could not delete " + marker + ": " + e.getMessage(), e);
         }
+    }
+
+    private static void writeMarker(@NotNull File marker) throws VcsException {
+        try {
+            Files.write(marker.toPath(), new byte[0]);
+        } catch (IOException e) {
+            throw new VcsException("Could not write " + marker + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** dv writes inside the dir without changing its time, so each checkout marks the dir as used. */
+    private static void touch(@NotNull File dir) {
         if (!dir.setLastModified(System.currentTimeMillis())) {
             LOG.warn("Diversion: could not mark the cache dir " + dir + " as used");
         }
