@@ -82,29 +82,40 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
         serverCheckout.withCommit(root, checkoutRules, toVersion, dir -> {
             PatchWriter writer = new PatchWriter(builder, checkoutRules, dir);
             if (fromVersion == null) {
-                writer.writeAll();
-                return;
+                writer.writeAll(false);
+            } else if (DiversionPaths.commitNumber(fromVersion) > DiversionPaths.commitNumber(toVersion)) {
+                // Back to an older commit: the compare then shows a move as a change of the newer
+                // path only. Write every file, and remove the changed paths the older commit lacks.
+                writer.removeMissing(compareEdits(root, fromVersion, toVersion));
+                writer.writeAll(true);
+            } else {
+                writer.writeEdits(compareEdits(root, fromVersion, toVersion));
             }
-            List<ApiChange> changes = new ArrayList<>();
-            boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion, change -> {
-                // The edits are held in memory until the compare ends, so their number is capped.
-                if (changes.size() == MAX_PATCH_CHANGES) {
-                    throw new VcsException("More than " + MAX_PATCH_CHANGES + " paths changed from " + fromVersion
-                            + " to " + toVersion + ", which is too many for one incremental patch. Run a clean"
-                            + " checkout of the build, or use agent-side checkout.");
-                }
-                changes.add(change);
-                return true;
-            });
-            // Polling only warns about this, so a token with path rules can still find commits. A
-            // patch without those files would give the agent an incomplete checkout.
-            if (restricted) {
-                throw new VcsException("The API token's user cannot read some files that changed from " + fromVersion
-                        + " to " + toVersion + ", so the patch would be incomplete. Use a token whose user can read"
-                        + " the whole repository.");
-            }
-            writer.writeEdits(ChangeMapper.edits(changes));
         });
+    }
+
+    @NotNull
+    private List<ChangeMapper.Edit> compareEdits(@NotNull VcsRoot root, @NotNull String fromVersion,
+                                                 @NotNull String toVersion) throws VcsException {
+        List<ApiChange> changes = new ArrayList<>();
+        boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion, change -> {
+            // The edits are held in memory until the compare ends, so their number is capped.
+            if (changes.size() == MAX_PATCH_CHANGES) {
+                throw new VcsException("More than " + MAX_PATCH_CHANGES + " paths changed from " + fromVersion
+                        + " to " + toVersion + ", which is too many for one incremental patch. Run a clean"
+                        + " checkout of the build, or use agent-side checkout.");
+            }
+            changes.add(change);
+            return true;
+        });
+        // Polling only warns about this, so a token with path rules can still find commits. A
+        // patch without those files would give the agent an incomplete checkout.
+        if (restricted) {
+            throw new VcsException("The API token's user cannot read some files that changed from " + fromVersion
+                    + " to " + toVersion + ", so the patch would be incomplete. Use a token whose user can read"
+                    + " the whole repository.");
+        }
+        return ChangeMapper.edits(changes);
     }
 
     @Nullable

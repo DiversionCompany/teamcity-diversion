@@ -14,6 +14,8 @@ final class ApiChange {
     // FileMode in the API: Unix modes. 0 means the API sent no mode.
     static final int MODE_UNKNOWN = 0;
     static final int MODE_TREE = 16877;
+    /** A submodule: another repo mounted at this path. dv download skips it. */
+    static final int MODE_SUBMODULE = 57344;
 
     final int status;
     @Nullable

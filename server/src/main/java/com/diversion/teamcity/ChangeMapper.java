@@ -61,6 +61,10 @@ final class ChangeMapper {
         List<Edit> removals = new ArrayList<>();
         List<Edit> writes = new ArrayList<>();
         for (Edit edit : all) {
+            if (edit.mode == ApiChange.MODE_SUBMODULE) {
+                // No file to write or remove: dv download skips submodules too.
+                continue;
+            }
             if (!DiversionPaths.isSafeRelativePath(edit.path)) {
                 LOG.warn("Diversion: skipping unsafe path from the API: " + edit.path);
                 continue;
@@ -139,17 +143,21 @@ final class ChangeMapper {
         }
     }
 
-    /** The old path of a moved item, or null. Same rules as dv's writeNameStatus. */
+    /**
+     * The old path of a moved item, or null. Like dv download's changesSince: with a base item, its
+     * path is the old one. prev_path counts only without a base item, because it can name a move
+     * older than the compared range, whose old path is a live file again.
+     */
     @Nullable
     private static String renamedFrom(@Nullable ApiChange.Entry base, @Nullable ApiChange.Entry other) {
         if (other == null) {
             return null;
         }
+        if (base != null) {
+            return base.path.equals(other.path) ? null : base.path;
+        }
         if (other.prevPath != null && !other.prevPath.isEmpty() && !other.prevPath.equals(other.path)) {
             return other.prevPath;
-        }
-        if (base != null && !base.path.equals(other.path)) {
-            return base.path;
         }
         return null;
     }

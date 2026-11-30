@@ -43,7 +43,7 @@ public class PatchWriterTest {
         Files.createSymbolicLink(new File(dir, "linkdir").toPath(), outside.toPath());
 
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
-        new PatchWriter(builder, CheckoutRules.DEFAULT, dir).writeAll();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir).writeAll(false);
 
         Collections.sort(builder.calls);
         assertEquals(Arrays.asList("create a.txt mode=null = a.txt", "create dir empty",
@@ -58,7 +58,7 @@ public class PatchWriterTest {
         write(new File(dir, "Docs/readme.md"));
 
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
-        new PatchWriter(builder, new CheckoutRules("+:Source=>src\n-:Source/Generated"), dir).writeAll();
+        new PatchWriter(builder, new CheckoutRules("+:Source=>src\n-:Source/Generated"), dir).writeAll(false);
 
         assertEquals(Collections.singletonList("create src/Main.cpp mode=null = Main.cpp"), builder.calls);
     }
@@ -166,10 +166,34 @@ public class PatchWriterTest {
         };
 
         java.nio.file.FileVisitResult result = new PatchWriter(builder, CheckoutRules.DEFAULT, dir)
-                .fullPatchVisitor(dir.toPath()).preVisitDirectory(junction.toPath(), other);
+                .fullPatchVisitor(dir.toPath(), false).preVisitDirectory(junction.toPath(), other);
 
         assertEquals(java.nio.file.FileVisitResult.SKIP_SUBTREE, result);
         assertTrue(builder.calls.isEmpty());
+    }
+
+    @Test
+    public void aRuleToTheCheckoutRootNeverTouchesTheRootItself() throws Exception {
+        File dir = temp.newFolder("download");
+        write(new File(dir, "Source/a.cpp"));
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, new CheckoutRules("+:Source=>."), dir).writeEdits(ChangeMapper.edits(Arrays.asList(
+                folder(ApiChange.DELETED, "Source"), folder(ApiChange.ADDED, "Source"), modified("Source/a.cpp"))));
+
+        assertEquals(Collections.singletonList("change a.cpp mode=null = a.cpp"), builder.calls);
+    }
+
+    @Test
+    public void removeMissingRemovesOnlyPathsTheDirLacks() throws Exception {
+        File dir = temp.newFolder("download");
+        write(new File(dir, "kept.txt"));
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir).removeMissing(ChangeMapper.edits(Arrays.asList(
+                modified("kept.txt"), modified("newer-only.txt"), deleted("gone.txt"))));
+
+        assertEquals(Arrays.asList("delete gone.txt", "delete newer-only.txt"), builder.calls);
     }
 
     static void assumeSymlinks() {

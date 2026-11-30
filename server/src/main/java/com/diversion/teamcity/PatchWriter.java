@@ -6,6 +6,7 @@ import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.patches.PatchBuilder;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -36,18 +37,22 @@ final class PatchWriter {
         this.dir = dir;
     }
 
-    /** Every file in the dir, for a checkout into an empty dir. */
-    void writeAll() throws VcsException {
+    /**
+     * Every file in the dir.
+     *
+     * @param replace false for a checkout into an empty dir; true when files may already exist
+     */
+    void writeAll(boolean replace) throws VcsException {
         Path root = dir.toPath();
         try {
-            Files.walkFileTree(root, fullPatchVisitor(root));
+            Files.walkFileTree(root, fullPatchVisitor(root, replace));
         } catch (IOException e) {
             throw new VcsException("Could not build the patch from " + dir + ": " + e.getMessage(), e);
         }
     }
 
     @NotNull
-    SimpleFileVisitor<Path> fullPatchVisitor(@NotNull Path root) {
+    SimpleFileVisitor<Path> fullPatchVisitor(@NotNull Path root, boolean replace) {
         return new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attrs) throws IOException {
@@ -63,7 +68,7 @@ final class PatchWriter {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 String target = rules.map(path);
-                if (target != null && isEmpty(folder)) {
+                if (!isEmptyTarget(target) && isEmpty(folder)) {
                     builder.createDirectory(new File(target));
                 }
                 return FileVisitResult.CONTINUE;
@@ -78,10 +83,14 @@ final class PatchWriter {
                 }
                 String path = relative(root, file);
                 String target = DiversionPaths.isSafeRelativePath(path) ? rules.map(path) : null;
-                if (target != null) {
+                if (!isEmptyTarget(target)) {
                     try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                         // No file mode: TeamCity would read the path as a mode.
-                        builder.createBinaryFile(new File(target), null, in, attrs.size());
+                        if (replace) {
+                            builder.changeOrCreateBinaryFile(new File(target), null, in, attrs.size());
+                        } else {
+                            builder.createBinaryFile(new File(target), null, in, attrs.size());
+                        }
                     }
                 }
                 return FileVisitResult.CONTINUE;
@@ -100,9 +109,18 @@ final class PatchWriter {
         }
     }
 
+    /** Removes each edited path that the dir does not have, so files of a newer commit go away. */
+    void removeMissing(@NotNull List<ChangeMapper.Edit> edits) throws VcsException {
+        for (ChangeMapper.Edit edit : edits) {
+            if (!Files.exists(new File(dir, edit.path).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                remove(edit);
+            }
+        }
+    }
+
     private void remove(@NotNull ChangeMapper.Edit edit) throws VcsException {
         String target = rules.map(edit.path);
-        if (target == null) {
+        if (isEmptyTarget(target)) {
             return;
         }
         try {
@@ -118,7 +136,7 @@ final class PatchWriter {
 
     private void write(@NotNull ChangeMapper.Edit edit) throws VcsException {
         String target = rules.map(edit.path);
-        if (target == null) {
+        if (isEmptyTarget(target)) {
             return;
         }
         File file = new File(dir, edit.path);
@@ -146,6 +164,11 @@ final class PatchWriter {
         } catch (IOException e) {
             throw new VcsException("Could not add " + edit.path + " to the patch: " + e.getMessage(), e);
         }
+    }
+
+    /** Excluded by the rules, or the checkout dir itself ("+:Source=>." maps Source to ""). */
+    private static boolean isEmptyTarget(@Nullable String target) {
+        return target == null || target.isEmpty() || target.equals(".");
     }
 
     @NotNull

@@ -124,6 +124,27 @@ public class DiversionVcsSupportTest {
     }
 
     @Test
+    public void aPatchBackToAnOlderCommitWritesEveryFileAndRemovesNewerOnes() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        VcsRootImpl root = DiversionCollectChangesPolicyTest.root();
+        File cache = checkout.cacheDir(root, "dv.repo.1", Collections.singletonList("..."));
+        write(new File(cache, "A.txt"));
+        write(new File(cache, "same.txt"));
+        // The agent has commit 9, where A.txt was moved to B.txt and new.txt was added. Back to 4,
+        // the compare shows the move as a change of B.txt with only a base item.
+        ApiChange movedBack = new ApiChange(ApiChange.MODIFIED, new ApiChange.Entry("B.txt", null, 33188), null);
+        FakeApi api = new FakeApi().compare("dv.commit.9", "dv.commit.4", movedBack, deleted("new.txt"));
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+
+        FakeVcsSupport.create(api, checkout).buildPatch(root, "dv.commit.9", "dv.commit.4", builder, CheckoutRules.DEFAULT);
+
+        assertEquals(Arrays.asList("delete new.txt", "delete B.txt"), builder.calls.subList(0, 2));
+        List<String> writes = new ArrayList<>(builder.calls.subList(2, builder.calls.size()));
+        Collections.sort(writes);
+        assertEquals(Arrays.asList("change A.txt mode=null = A.txt", "change same.txt mode=null = same.txt"), writes);
+    }
+
+    @Test
     public void aPatchToTheSameCommitIsEmpty() throws Exception {
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
         FakeVcsSupport.create(new FakeApi(), null).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",

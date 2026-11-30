@@ -43,6 +43,33 @@ public class ChangeMapperTest {
     }
 
     @Test
+    public void aStalePrevPathIsIgnoredWhenTheBaseItemIsThere() {
+        // Commit 5 renamed A to B; commit 7 added a new A and changed B. The 6..8 compare still
+        // carries prev_path A on B, but A is a live file at both ends.
+        ApiChange changedB = new ApiChange(ApiChange.MODIFIED, new ApiChange.Entry("B", null, 33188),
+                new ApiChange.Entry("B", "A", 33188));
+        assertEquals(Arrays.asList("ADD A", "CHANGE B"),
+                describe(ChangeMapper.edits(Arrays.asList(added("A"), changedB))));
+    }
+
+    @Test
+    public void prevPathCountsWhenThereIsNoBaseItem() {
+        ApiChange moved = new ApiChange(ApiChange.MODIFIED, null, new ApiChange.Entry("b.txt", "a.txt", 33188));
+        assertEquals(Arrays.asList("REMOVE a.txt", "ADD b.txt"),
+                describe(ChangeMapper.edits(Collections.singletonList(moved))));
+    }
+
+    @Test
+    public void submodulesHaveNoFileToWriteOrRemove() {
+        ApiChange submodule = new ApiChange(ApiChange.ADDED, null,
+                new ApiChange.Entry("Plugins/Shared", null, ApiChange.MODE_SUBMODULE));
+        ApiChange removed = new ApiChange(ApiChange.DELETED,
+                new ApiChange.Entry("Plugins/Old", null, ApiChange.MODE_SUBMODULE), null);
+        assertEquals(Collections.singletonList("ADD a.txt"),
+                describe(ChangeMapper.edits(Arrays.asList(submodule, removed, added("a.txt")))));
+    }
+
+    @Test
     public void renameSwapsAndChainsRemoveBeforeTheyAdd() {
         assertEquals(Arrays.asList("REMOVE a.txt", "REMOVE b.txt", "ADD b.txt", "ADD a.txt"),
                 describe(ChangeMapper.edits(Arrays.asList(renamed("a.txt", "b.txt"), renamed("b.txt", "a.txt")))));
