@@ -26,6 +26,11 @@ public class DiversionFileContentProvider implements VcsFileContentProvider {
     public byte[] getContent(@NotNull String filePath, @NotNull VcsRoot root, @NotNull String version) throws VcsException {
         DiversionCommandExecutor executor = myVcs.createExecutorForRoot(root);
 
+        // The path comes from the change list, which comes from dv output.
+        if (!DiversionLogParser.isSafeRelativePath(filePath)) {
+            throw new VcsFileNotFoundException("File " + filePath + " is not inside the repository");
+        }
+
         // Checkout the specific version
         executor.checkout(version, true);
 
@@ -38,6 +43,9 @@ public class DiversionFileContentProvider implements VcsFileContentProvider {
         File fileToRead = new File(workingDir, filePath);
         if (!fileToRead.exists()) {
             throw new VcsFileNotFoundException("File " + filePath + " not found in version " + version);
+        }
+        if (!DiversionVcsSupport.isReadableInside(new File(workingDir), fileToRead, filePath)) {
+            throw new VcsFileNotFoundException("File " + filePath + " is a symbolic link or outside the working directory");
         }
 
         try {

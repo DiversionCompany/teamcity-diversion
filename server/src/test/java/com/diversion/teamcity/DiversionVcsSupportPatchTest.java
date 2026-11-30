@@ -46,6 +46,20 @@ public class DiversionVcsSupportPatchTest {
     }
 
     @Test
+    public void readingIsRefusedThroughASymbolicLinkedFolder() throws Exception {
+        File outside = temp.newFolder("outside2");
+        write(new File(outside, "passwd"));
+        File work = temp.newFolder("work2");
+        write(new File(work, "real/file.txt"));
+        Files.createSymbolicLink(new File(work, "linkdir").toPath(), outside.toPath());
+
+        assertEquals(true, DiversionVcsSupport.isReadableInside(work, new File(work, "real/file.txt"), "real/file.txt"));
+        assertEquals(false, DiversionVcsSupport.isReadableInside(work, new File(work, "linkdir/passwd"), "linkdir/passwd"));
+        assertEquals(false, DiversionVcsSupport.isReadableInside(work, new File(work, "linkdir"), "linkdir"));
+        assertEquals(true, DiversionVcsSupport.isReadableInside(work, new File(work, "missing.txt"), "missing.txt"));
+    }
+
+    @Test
     public void incrementalPatchRemovesBeforeAddingAndSkipsSymbolicLinks() throws Exception {
         File work = temp.newFolder("work");
         write(new File(work, "a.txt"));
