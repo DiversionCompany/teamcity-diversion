@@ -141,9 +141,11 @@ Set-Content -Path $agentConf -Encoding ascii -Value @(
     'systemDir=../system'
 )
 # Output goes to files: a child that holds this step's output pipe keeps the step from ending.
-$agentStart = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'agent.bat', 'start' -PassThru -Wait `
+# WaitForExit, not -Wait: -Wait also waits for the agent that agent.bat starts.
+$agentStart = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'agent.bat', 'start' -PassThru `
     -WorkingDirectory (Join-Path $TcAgentHome 'bin') -RedirectStandardOutput (Join-Path $tcLogs 'agent-start.out') `
     -RedirectStandardError (Join-Path $tcLogs 'agent-start.err')
+$agentStart.WaitForExit()
 if ($agentStart.ExitCode -ne 0) { throw "agent.bat start failed with code $($agentStart.ExitCode)" }
 
 $agentFields = 'id,name,connected,authorized,enabled,uptodate'
