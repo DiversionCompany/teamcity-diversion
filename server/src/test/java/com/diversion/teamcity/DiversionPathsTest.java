@@ -20,6 +20,22 @@ public class DiversionPathsTest {
     public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
+    public void windowsNamesForTheDiversionFolderAreUnsafe() {
+        assertFalse(DiversionPaths.isSafeRelativePath(".DIVERSION./config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("a/.diversion /config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("DIVERS~1/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("a/divers~2/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("diversion/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("a/my.diversion.txt"));
+    }
+
+    @Test
+    public void aPathThatIsNotValidOnThisMachineIsNotRead() throws Exception {
+        File work = temp.newFolder("work-invalid");
+        assertFalse(DiversionPaths.isReadableInside(work, new File(work, "a\0b"), "a\0b"));
+    }
+
+    @Test
     public void safePathsStayInsideAndOutOfDiversionFolders() {
         assertTrue(DiversionPaths.isSafeRelativePath("Source/Main.cpp"));
         assertTrue(DiversionPaths.isSafeRelativePath("a/.diversionx/b"));

@@ -103,7 +103,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - **Who can edit the VCS root:** a user who can edit it can change the API URL, so TeamCity sends the token there, and the Diversion executable, so the server and the agents run that program. Give edit rights on projects with Diversion VCS roots only to trusted users.
 - **Sign-in on the agent and the server:** `dv authenticate` signs the OS user in, and the sign-in stays. Every later job of that OS user can run `dv` as the token's user. Run builds of different trust levels on agents with different OS users.
 - **Token on the command line:** `dv authenticate` takes the token only as an argument. It is hidden in the build log, the server log and error messages, but other OS users on the same machine can see it in the process list while the command runs.
-- **Patches:** server-side patches never hold symbolic links or junctions, files reached through them, or `.diversion` folders.
+- **Patches:** server-side patches never hold symbolic links or junctions, files reached through them, or `.diversion` folders. TeamCity patches cannot create links, so a committed symlink is missing on the agent in server-side mode; use agent-side checkout for repositories with symlinks.
 
 ## Limits of this version
 

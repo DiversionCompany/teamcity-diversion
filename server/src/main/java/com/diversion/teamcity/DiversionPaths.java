@@ -8,6 +8,7 @@ import org.jetbrains.annotations.NotNull;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
@@ -22,6 +23,7 @@ final class DiversionPaths {
     private static final Pattern COMMIT_ID = Pattern.compile("dv\\.commit\\.(\\d+)");
     /** The Diversion workspace folder. A file there would make dv on the agent use the server's settings. */
     private static final String DIVERSION_FOLDER = ".diversion";
+    private static final Pattern SHORT_DIVERSION_NAME = Pattern.compile("(?i)divers~[0-9]+");
 
     private DiversionPaths() {
     }
@@ -36,13 +38,20 @@ final class DiversionPaths {
             return false;
         }
         for (String segment : path.split("[/\\\\]", -1)) {
-            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")
-                    // Windows disks ignore the letter case.
-                    || segment.equalsIgnoreCase(DIVERSION_FOLDER)) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..") || isDiversionFolder(segment)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Windows ignores the letter case and trailing dots and spaces, and also opens a folder by its
+     * 8.3 short name, so ".DIVERSION." and "DIVERS~1" can both name the ".diversion" folder.
+     */
+    private static boolean isDiversionFolder(@NotNull String segment) {
+        String name = segment.replaceAll("[. ]+$", "");
+        return name.equalsIgnoreCase(DIVERSION_FOLDER) || SHORT_DIVERSION_NAME.matcher(segment).matches();
     }
 
     /** The number of a commit ID: 7 for "dv.commit.7". */
@@ -65,8 +74,16 @@ final class DiversionPaths {
      * true, so callers report it.
      */
     static boolean isReadableInside(@NotNull File dir, @NotNull File file, @NotNull String path) {
-        Path root = dir.toPath().toAbsolutePath().normalize();
-        Path target = file.toPath().toAbsolutePath().normalize();
+        Path root;
+        Path target;
+        try {
+            root = dir.toPath().toAbsolutePath().normalize();
+            target = file.toPath().toAbsolutePath().normalize();
+        } catch (InvalidPathException e) {
+            // A Linux file name with ':' or '?' is not a valid path on Windows.
+            LOG.warn("Diversion: skipping " + path + ", which is not a valid path on this server");
+            return false;
+        }
         if (!target.startsWith(root) || target.equals(root)) {
             LOG.warn("Diversion: skipping " + path + ", which is outside " + dir);
             return false;
