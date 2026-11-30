@@ -3,7 +3,9 @@
 
 . "$PSScriptRoot/common.ps1"
 
-$content = (Invoke-WebRequest -Uri 'https://get.diversion.dev/get_dv.ps1' -UseBasicParsing).Content
+# https://get.diversion.dev/get_dv.ps1 redirects to a page that does not exist (404), so take the
+# same script from the bucket that get_dv.sh comes from.
+$content = (Invoke-WebRequest -Uri 'https://dv-binaries.s3.us-east-2.amazonaws.com/get_dv.ps1' -UseBasicParsing).Content
 if ($content -is [byte[]]) {
     $content = [Text.Encoding]::ASCII.GetString($content)
 }
