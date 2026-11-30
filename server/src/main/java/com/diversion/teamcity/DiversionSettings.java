@@ -54,4 +54,7 @@ public class DiversionSettings {
      * The most entries 'dv log' returns in one call
      */
     public static final int MAX_LOG_ENTRIES = 1000;
+
+    /** Name of the folder that marks a Diversion workspace */
+    public static final String WORKSPACE_MARKER = ".diversion";
 }

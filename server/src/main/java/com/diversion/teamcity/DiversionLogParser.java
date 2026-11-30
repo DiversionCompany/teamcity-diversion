@@ -134,10 +134,6 @@ public class DiversionLogParser {
         // A failure here must reach TeamCity, which retries: a placeholder change would be
         // stored for good, and server-side patches would silently miss the commit's files.
         List<VcsChange> changes = parseNameStatus(executor.getCommitChanges(header.commitId), header.commitId, parentId);
-        if (changes.isEmpty()) {
-            changes.add(new VcsChange(VcsChange.Type.CHANGED, "No file changes in this commit",
-                    "(no file changes)", "(no file changes)", parentId, header.commitId));
-        }
 
         return new ModificationData(
                 header.date,                                          // vcsDate
@@ -154,6 +150,8 @@ public class DiversionLogParser {
      * Convert `dv show <commit> --name-status` output into TeamCity changes. A rename becomes a
      * removal of the old path plus an addition of the new one. Folder entries are dropped: dv
      * also lists every file under a changed folder, and the folder is not a file to patch.
+     * All removals come first, so a patch applied in order never deletes a file that a rename
+     * swap or chain (a -> b, b -> c) adds back.
      */
     @NotNull
     static List<VcsChange> parseNameStatus(@NotNull String showOutput,
@@ -193,10 +191,10 @@ public class DiversionLogParser {
         if (changes.isEmpty() && !sawNoChanges) {
             // dv versions without --name-status print only the commit header.
             throw new VcsException("'dv show " + commitId + " --name-status' printed no file list. The TeamCity"
-                    + " server needs a dv version that supports 'dv show --name-status' (February 2026 or"
+                    + " server needs a dv version that supports 'dv show --name-status' (late March 2026 or"
                     + " later). Update dv on the server.");
         }
-        return withoutFolderEntries(changes);
+        return removalsFirst(withoutFolderEntries(changes));
     }
 
     private static void addChange(@NotNull List<VcsChange> changes,
@@ -219,29 +217,71 @@ public class DiversionLogParser {
             return false;
         }
         for (String segment : path.split("[/\\\\]", -1)) {
-            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+            // ".diversion" is the workspace marker: dv on an agent would attach to the server's workspace.
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")
+                    || segment.equalsIgnoreCase(DiversionSettings.WORKSPACE_MARKER)) {
                 return false;
             }
         }
         return true;
     }
 
+    /**
+     * Drop entries that are folders on their own side of the change. A removed path is a folder
+     * when other removed paths are under it; an added path when other added or changed paths
+     * are under it. So "D dir/a.txt" + "A dir" keeps the new file "dir".
+     */
     @NotNull
     private static List<VcsChange> withoutFolderEntries(@NotNull List<VcsChange> changes) {
-        Set<String> folders = new HashSet<>();
+        Set<String> removedFolders = new HashSet<>();
+        Set<String> writtenFolders = new HashSet<>();
         for (VcsChange change : changes) {
-            String path = change.getRelativeFileName();
-            for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
-                folders.add(path.substring(0, slash));
-            }
+            addParentFolders(change.getRelativeFileName(),
+                    change.getType() == VcsChange.Type.REMOVED ? removedFolders : writtenFolders);
         }
         List<VcsChange> files = new ArrayList<>();
         for (VcsChange change : changes) {
-            if (!folders.contains(change.getRelativeFileName())) {
+            String path = change.getRelativeFileName();
+            boolean isFolder;
+            switch (change.getType()) {
+                case REMOVED:
+                    isFolder = removedFolders.contains(path);
+                    break;
+                case ADDED:
+                    isFolder = writtenFolders.contains(path);
+                    break;
+                default:
+                    // A changed path exists on both sides, so anything under it makes it a folder.
+                    isFolder = removedFolders.contains(path) || writtenFolders.contains(path);
+                    break;
+            }
+            if (!isFolder) {
                 files.add(change);
             }
         }
         return files;
+    }
+
+    private static void addParentFolders(@NotNull String path, @NotNull Set<String> folders) {
+        for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+            folders.add(path.substring(0, slash));
+        }
+    }
+
+    @NotNull
+    private static List<VcsChange> removalsFirst(@NotNull List<VcsChange> changes) {
+        List<VcsChange> ordered = new ArrayList<>();
+        for (VcsChange change : changes) {
+            if (change.getType() == VcsChange.Type.REMOVED) {
+                ordered.add(change);
+            }
+        }
+        for (VcsChange change : changes) {
+            if (change.getType() != VcsChange.Type.REMOVED) {
+                ordered.add(change);
+            }
+        }
+        return ordered;
     }
 
     /**

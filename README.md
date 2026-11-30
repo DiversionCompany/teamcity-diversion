@@ -39,7 +39,7 @@ non-default branch.
 - Diversion CLI (`dv`) installed for change detection
 
 - A dedicated Diversion clone of the repository, set as the VCS root's **Working Directory** (required in both checkout modes)
-- A `dv` version that supports `dv show --name-status` (February 2026 or later)
+- A `dv` version that supports `dv show --name-status` (late March 2026 or later)
 
 ### Build Agents (for Agent-Side Checkout)
 - Diversion CLI (`dv`) in the PATH of the account that runs the agent. Agents always run `dv` from the PATH; the **DV Executable Path** setting applies on the server only.
