@@ -1,169 +1,111 @@
-# teamcity-diversion
+# Diversion plugin for TeamCity
 
-TeamCity VCS plugin for [Diversion](https://www.diversion.dev) version control system.
+TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
 
-> **This is a fork of [midgen/teamcity-diversion](https://github.com/midgen/teamcity-diversion).**
-> It fixes polling on non-default branches: upstream resolves the head of the repository's
-> default branch no matter which branch a VCS root is configured for, so pushes to any other
-> branch never trigger a build. If you are monitoring a branch other than your repository's
-> default, you need this build rather than upstream.
+- **Change detection:** TeamCity finds new commits on a branch through the Diversion API, with each commit's added, changed, removed and renamed files.
+- **Webhook:** with a Diversion webhook, TeamCity checks for changes as soon as a commit is made. Polling stays on as the fallback.
+- **Checkout:** `dv download` writes the build's commit into the checkout dir, on the agent (agent-side checkout) or on the server (server-side checkout).
 
-## Summary
-
-This is a very rough, basic working version of a Diversion VCS plugin for TeamCity. It does give you first class VCS functionality in TeamCity for Diversion, rather than relying on PowerShell scripts, with change tracking, change details withing TeamCity, patches, server and agent side checkout.
-
-The plugin does not use the Diversion API, it just wraps the dv CLI client so you will need that configured and logged in on your server and build agents.
-
-Currently only tested on Windows. Polling has been validated against both a default and a
-non-default branch.
-
-## Current Status
-
-**✅ Working Features:**
-- ✅ **Change Detection**: Automatically detects new commits and triggers builds
-- ✅ **File-Level Changes**: Shows actual changed files with status (added/modified/deleted)
-- ✅ **Server-Side Checkout**: Build patches on TeamCity server
-- ✅ **Agent-Side Checkout**: Full support for `dv` commands on agents
-- ✅ **Branch Monitoring**: Track specific branches for changes, including non-default branches
-- ✅ **Build Triggering**: New commits automatically trigger configured builds
-- ✅ **Version Display**: Shows commit numbers in TeamCity UI
-
-**⚠️ Known Limitations:**
-- ⚠️ **Single Branch Only**: Each VCS root monitors one branch at a time
+> This is a fork of [midgen/teamcity-diversion](https://github.com/midgen/teamcity-diversion). It
+> works like the [Diversion plugin for Jenkins](https://github.com/DiversionCompany/jenkins-diversion):
+> same API token, same sign-in and download commands, same webhook signature check.
 
 ## Requirements
 
-### Server
-- TeamCity 2023.11 or later
-- Java 8 or later
-- Diversion CLI (`dv`) installed for change detection
+- TeamCity 2023.11 or newer.
+- A Diversion API token (`dvk_...`) whose user can read the repository.
+- The Diversion CLI (`dv`) on every agent that runs agent-side checkout, and on the TeamCity server for server-side checkout. A version with `dv download` is needed.
+- For the webhook: Diversion must be able to reach TeamCity over HTTPS, at `<TeamCity URL>/app/diversion/webhook`.
 
-- A dedicated Diversion clone of the repository, set as the VCS root's **Working Directory** (required in both checkout modes)
-- A `dv` version that supports `dv show --name-status` (late March 2026 or later)
+## Setup
 
-### Build Agents (for Agent-Side Checkout)
-- Diversion CLI (`dv`) in the PATH of the account that runs the agent. Agents always run `dv` from the PATH; the **DV Executable Path** setting applies on the server only.
-- Diversion authentication configured (`dv login` must be run)
-- **Note:** Required only if using agent-side checkout mode
+1. **Install:** upload `teamcity-diversion-vcs.zip` in Administration > Plugins, then restart TeamCity if it asks.
+2. **API token:** in Diversion, create an API token (`dvk_...`).
+3. **VCS root:** create a VCS root of type "Diversion" and fill in:
+   - **Repository ID:** `dv.repo.<uuid>`. Run `dv repo` in a clone to see it.
+   - **Branch name:** the branch to build. The name must match exactly.
+   - **API token:** the token from step 2. TeamCity stores it as a password.
+   - Click "Test connection": it reads the branch head with the token.
+4. **Webhook (optional):** in Diversion, add a webhook to the repository:
+   - URL: `<TeamCity URL>/app/diversion/webhook`
+   - Event: commit created.
+   - Copy the webhook secret (`whsec_...`) into the VCS root's **Webhook secret** field.
+5. **Checkout mode:** in the build configuration's Version Control Settings, choose agent-side checkout (recommended for large repositories) or server-side checkout.
 
-## Installation
+For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
 
-1. Download the plugin ZIP from the releases page or build from source
-2. Upload to TeamCity: **Administration → Plugins → Upload plugin zip**
-3. Restart TeamCity server
-4. **Install Diversion CLI on TeamCity server** (for change detection, required for both checkout modes)
-5. **Clone your Diversion workspace to your server **
-6. **Configure your VCSRoot** (select Diversion from the list, set your repo ID and working directory to the workspace you cloned in the previous step)
-5. **Run `dv login` on server**
-6. **For Agent-Side Checkout**: Install Diversion CLI on all build agents and run `dv login` on each agent
+### Upgrading from an earlier version of this plugin
 
-## Building from Source
+- Add an API token to each Diversion VCS root. Until then, change detection fails with "The VCS root has no Diversion API token".
+- The **Working Directory** setting is gone. TeamCity keeps the old value in the root and the plugin ignores it. You can delete the dedicated clone on the server.
+- `dv login` on the server and the agents is no longer needed: the plugin signs `dv` in with the token.
+- **Diversion executable** now applies on the agents too. If it holds a path that exists only on the server, set it back to `dv`, or to a path that is the same on the server and the agents.
 
-```bash
-mvn clean package
-```
+## VCS root settings
 
-The plugin ZIP will be created at: `build/target/teamcity-diversion-vcs.zip`
+| Setting | Default | Meaning |
+|---|---|---|
+| Repository ID | (required) | `dv.repo.<uuid>` |
+| Branch name | `main` | the branch that TeamCity builds |
+| API token | (required) | Diversion API token, stored as a password |
+| Webhook secret | no webhook | the `whsec_...` secret of the Diversion webhook |
+| API URL | `https://api.diversion.dev/v0` | Diversion API of a self-hosted deployment |
+| Server address | Diversion cloud | address of a self-hosted deployment, for `dv authenticate --server` |
+| Diversion executable | `dv` | name or full path of `dv`, on the server and on the agents |
 
-## Configuration
+## How it works
 
-### VCS Root Settings
+### Change detection
 
-- **Repository ID**: Your Diversion repository ID (format: `dv.repo.<uuid>`)
-- **Branch Name**: The branch to monitor (default: `main`)
-- **DV Executable Path**: Path to `dv` executable on the server (default: `dv`)
-- **Working Directory** (required): Path to a dedicated Diversion clone on your server. Change detection runs in it in both modes, and server-side checkout builds patches from it.
+- The branch head comes from the API's branch list.
+- New commits come from the history of the newest commit, read page by page until the last commit TeamCity knows. Commit numbers grow in the order commits reach Diversion, so no commit is missed, also after a branch reset.
+- Each commit's files come from the API's compare of the commit with its first parent, like `dv show --name-status`. A rename is a removal plus an addition. Folders are left out of the list.
+- One check lists at most 1,000 new commits. With more, TeamCity lists the newest 1,000 and the server log says so.
+- An API error, such as 429 (too many requests), fails the check, and TeamCity tries again at the next check.
 
-### Finding Your Repository ID
+### Agent-side checkout
 
-```bash
-dv repo
-```
+1. `dv authenticate <token>` (with `--server` for a self-hosted deployment). The account it signs in is passed to the next command in `DIVERSION_ACCOUNT_ID`.
+2. `dv download --dir <checkout dir> --repo <repo> --ref <commit> -- <paths>`.
 
-This will display your repository ID in the format `dv.repo.<uuid>`.
+- The paths come from the checkout rules: `+:Source` downloads `Source`. Rules with wildcards or exclude rules download the whole repository. Rules with `=>` are not supported agent-side; use server-side checkout for them.
+- A later build downloads only the changes since the last download into the same dir. It also deletes files that the commit no longer has, if dv wrote them. Files that the build made stay.
+- A clean checkout deletes the checkout dir first, then runs `dv download --repair`.
+- With TedFS on, the agent writes TedFS stubs, as `dv download` does by default.
 
-## How It Works
+### Server-side checkout
 
-### Change Detection
-1. TeamCity polls the Diversion repository for new commits
-2. Plugin uses `dv branch` to get the latest commit on the monitored branch
-3. Plugin uses `dv show <commitId> --name-status` to get each new commit's added, modified, deleted and renamed files
-4. If new commits are detected, TeamCity triggers configured builds showing actual changed files
+- The server runs the same two commands, with `--full-files`, into a cache dir per VCS root and checkout rules, under TeamCity's caches dir (`<TeamCity data dir>/system/caches/diversion`).
+- A full patch holds every file of that dir. An incremental patch holds what the API's compare of the agent's commit with the new commit names.
+- The cache dir holds a full copy of the downloaded paths. For a very large repository, use agent-side checkout.
 
-### Checkout Methods
+## Security
 
-Both server-side and agent-side checkout are supported. Choose the mode that best fits your TeamCity configuration:
+- **Webhook URL:** it needs no TeamCity sign-in, because Diversion cannot sign in. TeamCity reads a request's body (at most 1 MB) only when the request has the signature headers and a timestamp at most 5 minutes from the TeamCity clock. It parses the body only after the signature matches the webhook secret of a VCS root. A request that fails one of these checks gets a 401. An event checks only the VCS roots whose secret signed it and whose repository and branch it names.
+- **Repeated requests:** TeamCity remembers the last 1,000 delivery IDs in memory, so a delivery that Diversion sends again makes no second check. After a restart, a captured request can make one more check for changes while it is less than 5 minutes old. A check for changes builds nothing that polling would not build.
+- **Sign-in on the agent and the server:** `dv authenticate` signs the OS user in, and the sign-in stays. Every later job of that OS user can run `dv` as the token's user. Run builds of different trust levels on agents with different OS users.
+- **Token on the command line:** `dv authenticate` takes the token only as an argument. It is hidden in the build log, the server log and error messages, but other OS users on the same machine can see it in the process list while the command runs.
+- **Patches:** server-side patches never hold symbolic links, files reached through a symbolic link, or `.diversion` folders.
 
-**Server-Side Checkout**:
-- TeamCity server builds patches and sends them to agents
-- Server uses `dv checkout` to retrieve file contents for patch building
-- Agents receive patches and don't need Diversion CLI installed
-- Best for environments where installing CLI on agents is impractical
-- Symbolic links are not sent: TeamCity patches cannot create links, and a link could point outside the repository. Use agent-side checkout for repositories with symlinks
+## Limits of this version
 
-**Agent-Side Checkout**:
-- Agents perform checkout directly using Diversion CLI
-- Agent runs `dv clone` on first checkout
-- Subsequent checkouts use `dv update` and `dv checkout` for fast incremental updates
-- Requires Diversion CLI installed and authenticated on all agents
-- Recommended for large repositories: files go straight from Diversion to the agents, not through the TeamCity server
-
-> **The VCS root's Working Directory must be a dedicated Diversion workspace.**
-> The poll path runs `dv checkout --discard-changes` against it, so any uncommitted work
-> there is destroyed. In particular, never point it at a build's checkout directory: with
-> server-side checkout TeamCity wipes that directory on every clean checkout, and Diversion
-> records the wipe as a mass deletion. One observed setup reached 21,068 pending deletions
-> this way. If your build steps run `dv` themselves, set the build to
-> "Do not checkout files automatically" and let the VCS root serve only change detection.
-
-> **Agent-side checkout needs no manual cleanup.** Upstream, a clean checkout deleted the
-> checkout directory and re-cloned, but the delete failed while the workspace was still
-> registered, and the clone then exited 3. Since TeamCity forces a clean checkout after a
-> failed one, a single failure wedged the build configuration permanently. This fork
-> releases the workspace with `dv unregister` before deleting, and aborts with a real
-> message instead of cloning into a directory that survived deletion.
-
-## Project Structure
-
-```
-TCDiversion/
-├── server/              Server-side plugin (change detection, patch building)
-├── agent/               Agent-side plugin (workspace checkout)
-├── build/               Plugin packaging
-├── teamcity-plugin.xml  Plugin descriptor
-└── pom.xml             Maven configuration
-```
-
-## Known Limitations
-
-- **Single branch monitoring**: Each VCS root can only monitor one branch at a time
-- **No merge request integration**: Does not integrate with Diversion code review features
+- Each VCS root follows one branch.
+- The webhook needs one VCS root per repository and branch with the secret set; there is no server-wide webhook setting.
+- A commit with more than 100,000 changed paths lists only the first 100,000 in TeamCity. Patches are not affected.
 
 ## Development
 
-### Local Development Setup
+```bash
+mvn verify      # build and tests; writes build/target/teamcity-diversion-vcs.zip
+```
 
-1. Build the plugin: `mvn clean package`
-2. Copy to TeamCity plugins directory:
-   ```bash
-   copy build\target\teamcity-diversion-vcs.zip D:\TeamCityData\plugins\
-   ```
-3. Restart TeamCity server
-4. Check logs: `D:\TeamCity\logs\teamcity-server.log`
-
-## Contributing
-
-Contributions are welcome! Please ensure all changes include:
-- Updated documentation
-- Tested functionality
-- Clean commit messages
+```
+common/   code the server and the agent share: settings names, dv commands
+server/   change detection, server-side patches, webhook
+agent/    agent-side checkout
+build/    plugin packaging
+```
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Support
-
-For Diversion-specific questions, join the [Diversion Discord](https://discord.gg/9UtVyDkPS2).
-
-For TeamCity plugin issues, please open a GitHub issue.
+MIT License - see [LICENSE](LICENSE).
