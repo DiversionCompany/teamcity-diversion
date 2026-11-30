@@ -55,29 +55,30 @@ public class DvProcessTest {
     }
 
     @Test
-    public void aCommandPastTheTimeLimitIsKilledWithItsChildren() throws Exception {
-        File pids = temp.newFolder("pids");
+    public void aCommandPastTheTimeLimitIsKilled() throws Exception {
+        File pidFile = temp.newFile("pid");
+        // PowerShell takes seconds to start, and it must write its process ID before the time limit.
+        long limit = TestOs.WINDOWS ? 10_000 : 1_000;
         long start = System.currentTimeMillis();
         try {
-            DvProcess.run(parentAndChild(pids), temp.getRoot(), Collections.<String, String>emptyMap(),
-                    Collections.<String>emptyList(), line -> { }, "download dv.commit.1", 10_000);
+            DvProcess.run(sleeper(pidFile), temp.getRoot(), Collections.<String, String>emptyMap(),
+                    Collections.<String>emptyList(), line -> { }, "download dv.commit.1", limit);
             fail("expected VcsException");
         } catch (VcsException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("within 10000 ms, so it was stopped"));
+            assertTrue(e.getMessage(), e.getMessage().contains("within " + limit + " ms, so it was stopped"));
         }
-        assertTrue(System.currentTimeMillis() - start < 30_000);
-        assertDies(new File(pids, "parent"));
-        assertDies(new File(pids, "child"));
+        assertTrue(System.currentTimeMillis() - start < limit + 20_000);
+        assertDies(pidFile);
     }
 
     @Test
-    public void anInterruptKillsTheCommandWithItsChildren() throws Exception {
-        File pids = temp.newFolder("pids");
+    public void anInterruptKillsTheCommand() throws Exception {
+        File pidFile = temp.newFile("pid");
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         AtomicBoolean interruptKept = new AtomicBoolean();
         Thread build = new Thread(() -> {
             try {
-                DvProcess.run(parentAndChild(pids), temp.getRoot(), Collections.<String, String>emptyMap(),
+                DvProcess.run(sleeper(pidFile), temp.getRoot(), Collections.<String, String>emptyMap(),
                         Collections.<String>emptyList(), line -> { }, "download dv.commit.1");
             } catch (Throwable t) {
                 thrown.set(t);
@@ -85,9 +86,8 @@ public class DvProcessTest {
             }
         });
         build.start();
-        File child = new File(pids, "child");
         long deadline = System.currentTimeMillis() + 30_000;
-        while (child.length() == 0 && System.currentTimeMillis() < deadline) {
+        while (pidFile.length() == 0 && System.currentTimeMillis() < deadline) {
             Thread.sleep(50);
         }
         build.interrupt();
@@ -97,8 +97,7 @@ public class DvProcessTest {
         assertTrue(String.valueOf(thrown.get()), thrown.get() instanceof VcsException);
         assertTrue(thrown.get().getMessage().contains("Stopped while waiting for dv"));
         assertTrue(interruptKept.get());
-        assertDies(new File(pids, "parent"));
-        assertDies(child);
+        assertDies(pidFile);
     }
 
     /** A shell command; ";" separates commands. */
@@ -110,18 +109,14 @@ public class DvProcessTest {
         return Arrays.asList("sh", "-c", script);
     }
 
-    /** Writes its process ID to "parent", starts a child that runs for 2 minutes and writes its ID to "child". */
-    private static List<String> parentAndChild(File pids) {
-        String parent = new File(pids, "parent").getAbsolutePath();
-        String child = new File(pids, "child").getAbsolutePath();
+    /** Writes its process ID to the file, then runs for 2 minutes. */
+    private static List<String> sleeper(File pidFile) {
+        String pid = pidFile.getAbsolutePath();
         if (TestOs.WINDOWS) {
             return Arrays.asList("powershell", "-NoProfile", "-NonInteractive", "-Command",
-                    "Set-Content -Path '" + parent + "' -Value $PID;"
-                            + " $c = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -NoNewWindow -PassThru;"
-                            + " Set-Content -Path '" + child + "' -Value $c.Id;"
-                            + " $c.WaitForExit()");
+                    "Set-Content -Path '" + pid + "' -Value $PID; Start-Sleep -Seconds 120");
         }
-        return Arrays.asList("sh", "-c", "echo $$ > '" + parent + "'; sleep 120 & echo $! > '" + child + "'; wait");
+        return Arrays.asList("sh", "-c", "echo $$ > '" + pid + "'; exec sleep 120");
     }
 
     private static void assertDies(File pidFile) throws Exception {
@@ -134,7 +129,7 @@ public class DvProcessTest {
             }
             Thread.sleep(100);
         }
-        fail("process " + pid + " from " + pidFile.getName() + " still runs");
+        fail("dv process " + pid + " still runs");
     }
 
     private static boolean isAlive(String pid) throws Exception {

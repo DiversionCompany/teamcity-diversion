@@ -2,21 +2,16 @@ package com.diversion.teamcity.common;
 
 import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Runs dv and passes its output on line by line, with repeated progress lines thinned out by {@link DvOutputFilter}. */
 public final class DvProcess {
@@ -37,31 +32,6 @@ public final class DvProcess {
     public static final long TIMEOUT_MILLIS = TimeUnit.HOURS.toMillis(4);
     /** After dv ends, a process it started may keep the output open; the build must not wait for it. */
     private static final long OUTPUT_DRAIN_MILLIS = 30_000;
-
-    // ProcessHandle exists from Java 9; the plugin compiles for Java 8, so it is called by reflection.
-    @Nullable
-    private static final Method TO_HANDLE;
-    @Nullable
-    private static final Method DESCENDANTS;
-    @Nullable
-    private static final Method DESTROY_FORCIBLY;
-
-    static {
-        Method toHandle = null;
-        Method descendants = null;
-        Method destroyForcibly = null;
-        try {
-            Class<?> processHandle = Class.forName("java.lang.ProcessHandle");
-            toHandle = Process.class.getMethod("toHandle");
-            descendants = processHandle.getMethod("descendants");
-            destroyForcibly = processHandle.getMethod("destroyForcibly");
-        } catch (ReflectiveOperationException e) {
-            toHandle = null; // Java 8
-        }
-        TO_HANDLE = toHandle;
-        DESCENDANTS = descendants;
-        DESTROY_FORCIBLY = destroyForcibly;
-    }
 
     /**
      * Runs the command and waits for it to end. When the calling thread is interrupted (TeamCity
@@ -129,39 +99,8 @@ public final class DvProcess {
             throw new VcsException("Stopped while waiting for dv to " + what + ". dv was stopped too.");
         } finally {
             if (process.isAlive()) {
-                destroyTree(process);
+                process.destroyForcibly();
             }
-        }
-    }
-
-    /**
-     * Stops the process and every process it started. Without this, a child of dv keeps running
-     * after a timeout or a stopped build. Java 8 has no API for child processes, so there only the
-     * process itself stops.
-     */
-    static void destroyTree(@NotNull Process process) {
-        // Read the children first: once their parent ends, they are no longer its descendants.
-        List<Object> descendants = descendants(process);
-        process.destroyForcibly();
-        for (Object handle : descendants) {
-            try {
-                DESTROY_FORCIBLY.invoke(handle);
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
-                // The child ended already, or the OS does not let us stop it.
-            }
-        }
-    }
-
-    @NotNull
-    private static List<Object> descendants(@NotNull Process process) {
-        if (TO_HANDLE == null) {
-            return Collections.emptyList();
-        }
-        try {
-            Stream<?> handles = (Stream<?>) DESCENDANTS.invoke(TO_HANDLE.invoke(process));
-            return handles.collect(Collectors.<Object>toList());
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return Collections.emptyList();
         }
     }
 
