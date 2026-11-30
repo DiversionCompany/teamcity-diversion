@@ -69,6 +69,8 @@ public class DiversionPathsTest {
         assertFalse(DiversionPaths.isSafeRelativePath("D~100000/config"));
         assertTrue(DiversionPaths.isSafeRelativePath("DIG8E0~1/config"));
         assertTrue(DiversionPaths.isSafeRelativePath("DIVERSI~1/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("div~1/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("d~1/config"));
         assertFalse(DiversionPaths.isSafeRelativePath(".diversion::$INDEX_ALLOCATION/config"));
         assertFalse(DiversionPaths.isSafeRelativePath("a/.DIVERSION:stream"));
         assertTrue(DiversionPaths.isSafeRelativePath("a/diversion-notes.txt"));

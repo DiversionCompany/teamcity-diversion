@@ -25,10 +25,11 @@ final class DiversionPaths {
     private static final String DIVERSION_FOLDER = ".diversion";
     /**
      * "DIVERS~1", or a hash name such as "DI58E0~1" when the parent already has 4 short names "DIVERS~n".
-     * A short name has at most 8 characters, so a longer number cuts the start: "DIVER~10", "DI58E~10".
+     * The long name has more than 8 characters, so its short name always has exactly 8, and a longer
+     * number cuts the start: "DIVER~10", "DI58E~10".
      */
     private static final Pattern SHORT_DIVERSION_NAME =
-            Pattern.compile("(?i)(?=.{3,8}$)(d|di|div|dive|diver|divers|di[0-9a-f]{1,4})~[0-9]+");
+            Pattern.compile("(?i)(?=.{8}$)(d|di|div|dive|diver|divers|di[0-9a-f]{1,4})~[0-9]+");
 
     private DiversionPaths() {
     }
