@@ -41,11 +41,12 @@ public class DiversionFileContentProvider implements VcsFileContentProvider {
         }
 
         File fileToRead = new File(workingDir, filePath);
-        if (!fileToRead.exists()) {
-            throw new VcsFileNotFoundException("File " + filePath + " not found in version " + version);
-        }
+        // Checked before exists(), which follows links and would tell whether an outside file exists.
         if (!DiversionVcsSupport.isReadableInside(new File(workingDir), fileToRead, filePath)) {
             throw new VcsFileNotFoundException("File " + filePath + " is a symbolic link or outside the working directory");
+        }
+        if (!fileToRead.exists()) {
+            throw new VcsFileNotFoundException("File " + filePath + " not found in version " + version);
         }
 
         try {

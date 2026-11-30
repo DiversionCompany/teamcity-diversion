@@ -21,7 +21,7 @@ final class DvOutputFilter {
     private static final String[] PROGRESS_PREFIXES = {
             "Sync in progress", "Local workspace is syncing", "Inbound changes", "Outbound changes",
             "Queued filesystem events", "Currently syncing", "Downloading ", "Uploading ",
-            "Waiting ", "Compressing ", "... and ", "Last error"
+            "Waiting ", "Compressing ", "... and ", "Last error", "The last clone attempt failed"
     };
     private static final Pattern TERMINAL_CODES = Pattern.compile("\u001B\\[[0-9;]*[A-Za-z]");
     private static final Pattern ACTIVE_TRANSFERS = Pattern.compile("^\\d+ active blob transfers");

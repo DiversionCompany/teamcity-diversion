@@ -78,7 +78,9 @@ public class DiversionVcsSupportPatchTest {
         write(new File(work, "a.txt"));
         write(new File(work, "b.txt"));
         write(new File(work, "c.txt"));
-        Files.createSymbolicLink(new File(work, "link.txt").toPath(), new File("/etc/hosts").toPath());
+        File outside = temp.newFolder("outside-incremental");
+        write(new File(outside, "secret.txt"));
+        Files.createSymbolicLink(new File(work, "link.txt").toPath(), new File(outside, "secret.txt").toPath());
 
         FakeDvVcsSupport vcs = new FakeDvVcsSupport();
         vcs.executor.branchHead = "dv.commit.7";
