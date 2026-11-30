@@ -1,4 +1,4 @@
-package com.diversion.teamcity.agent;
+package com.diversion.teamcity.common;
 
 import org.junit.Test;
 
@@ -23,6 +23,8 @@ public class DvOutputFilterTest {
         assertEquals("Compressing ", DvOutputFilter.progressKind("Compressing Content/Big3.uasset: 10.00% (1.0MB/10.0MB)"));
         assertEquals("... and ", DvOutputFilter.progressKind("... and 12 more"));
         assertEquals("Last error", DvOutputFilter.progressKind("Last error: connection reset by peer"));
+        assertEquals("The last clone attempt failed",
+                DvOutputFilter.progressKind("The last clone attempt failed, retrying"));
     }
 
     @Test

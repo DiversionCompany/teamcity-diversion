@@ -37,6 +37,7 @@
     </pluginRepositories>
 
     <modules>
+        <module>common</module>
         <module>server</module>
         <module>agent</module>
         <module>build</module>

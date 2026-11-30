@@ -1,4 +1,4 @@
-package com.diversion.teamcity.agent;
+package com.diversion.teamcity.common;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -17,7 +17,7 @@ final class DvOutputFilter {
     static final long PROGRESS_LOG_INTERVAL_MILLIS = 30_000;
     static final int MAX_REPORTED_LINES = 50;
 
-    // The lines dv prints while it waits for a sync; each one is reprinted on every refresh.
+    // The lines dv prints while it waits for a sync or downloads; each one is reprinted on every refresh.
     private static final String[] PROGRESS_PREFIXES = {
             "Sync in progress", "Local workspace is syncing", "Inbound changes", "Outbound changes",
             "Queued filesystem events", "Currently syncing", "Downloading ", "Uploading ",
