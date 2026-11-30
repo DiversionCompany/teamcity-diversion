@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  */
 public class DiversionLogParser {
 
-    private static final Logger LOG = Logger.getInstance(DiversionLogParser.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private final DiversionCommandExecutor executor;
     private final SimpleDateFormat dateFormat;

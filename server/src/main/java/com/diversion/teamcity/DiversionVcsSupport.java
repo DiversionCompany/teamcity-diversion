@@ -31,7 +31,7 @@ import java.util.*;
  */
 public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules {
 
-    private static final Logger LOG = Logger.getInstance(DiversionVcsSupport.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     public DiversionVcsSupport() {
         // Default constructor

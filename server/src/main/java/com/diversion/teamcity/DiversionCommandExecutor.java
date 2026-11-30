@@ -18,7 +18,7 @@ import java.util.List;
  */
 public class DiversionCommandExecutor {
 
-    private static final Logger LOG = Logger.getInstance(DiversionCommandExecutor.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private static final String BRANCH_LINE_PREFIX = "branch ";
     private static final String COMMIT_LINE_PREFIX = "commit ";

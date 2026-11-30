@@ -57,4 +57,9 @@ public class DiversionSettings {
 
     /** Name of the folder that marks a Diversion workspace */
     public static final String WORKSPACE_MARKER = ".diversion";
+
+    /**
+     * Logger category. TeamCity writes only jetbrains.* categories to teamcity-server.log.
+     */
+    public static final String LOG_CATEGORY = "jetbrains.buildServer.VCS.diversion";
 }

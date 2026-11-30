@@ -14,7 +14,7 @@ import java.util.List;
  */
 public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepositories {
 
-    private static final Logger LOG = Logger.getInstance(DiversionCollectChangesPolicy.class.getName());
+    private static final Logger LOG = Logger.getInstance(DiversionSettings.LOG_CATEGORY);
 
     private final DiversionVcsSupport myVcs;
 
