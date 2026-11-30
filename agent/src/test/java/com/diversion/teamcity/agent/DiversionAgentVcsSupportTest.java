@@ -80,11 +80,13 @@ public class DiversionAgentVcsSupportTest {
     }
 
     @Test
-    public void anOldClonedWorkspaceIsUnregisteredEmptiedAndRepaired() throws Exception {
+    public void anOldClonedWorkspaceIsReplacedAlsoWithoutACleanCheckout() throws Exception {
+        // The first build after the upgrade is usually not a clean checkout.
         File checkout = temp.newFolder("checkout");
         File config = new File(checkout, ".diversion/dv.ws.1234");
         assertTrue(config.getParentFile().mkdirs());
         Files.write(config.toPath(), new byte[]{1});
+        // A file that the commit does not have: dv download alone would leave it.
         Files.write(new File(checkout, "old.txt").toPath(), new byte[]{1});
 
         new DiversionAgentVcsSupport(runner).updateSources(root(), CheckoutRules.DEFAULT, "dv.commit.12",
