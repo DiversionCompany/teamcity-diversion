@@ -99,6 +99,7 @@ Both server-side and agent-side checkout are supported. Choose the mode that bes
 - Server uses `dv checkout` to retrieve file contents for patch building
 - Agents receive patches and don't need Diversion CLI installed
 - Best for environments where installing CLI on agents is impractical
+- Symbolic links are not sent: TeamCity patches cannot create links, and a link could point outside the repository. Use agent-side checkout for repositories with symlinks
 
 **Agent-Side Checkout**:
 - Agents perform checkout directly using Diversion CLI
