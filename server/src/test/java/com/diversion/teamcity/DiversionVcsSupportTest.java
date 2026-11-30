@@ -87,6 +87,41 @@ public class DiversionVcsSupportTest {
     }
 
     @Test
+    public void anIncrementalPatchFailsWhenTheTokenCannotReadSomeFiles() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        FakeApi api = new FakeApi().compare("dv.commit.4", "dv.commit.9", added("a.txt"));
+        api.restricted = true;
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        try {
+            FakeVcsSupport.create(api, checkout).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",
+                    "dv.commit.9", builder, CheckoutRules.DEFAULT);
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("cannot read some files"));
+        }
+        assertTrue(builder.calls.isEmpty());
+    }
+
+    @Test
+    public void anIncrementalPatchWithTooManyChangesAdvisesACleanCheckout() throws Exception {
+        ServerCheckout checkout = new ServerCheckout(temp.newFolder("caches"), runner);
+        ApiChange[] changes = new ApiChange[DiversionVcsSupport.MAX_PATCH_CHANGES + 1];
+        for (int i = 0; i < changes.length; i++) {
+            changes[i] = added("f" + i);
+        }
+        FakeApi api = new FakeApi().compare("dv.commit.4", "dv.commit.9", changes);
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        try {
+            FakeVcsSupport.create(api, checkout).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",
+                    "dv.commit.9", builder, CheckoutRules.DEFAULT);
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("clean checkout"));
+        }
+        assertTrue(builder.calls.isEmpty());
+    }
+
+    @Test
     public void aPatchToTheSameCommitIsEmpty() throws Exception {
         RecordingPatchBuilder builder = new RecordingPatchBuilder();
         FakeVcsSupport.create(new FakeApi(), null).buildPatch(DiversionCollectChangesPolicyTest.root(), "dv.commit.4",

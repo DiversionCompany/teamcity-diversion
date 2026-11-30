@@ -64,7 +64,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - New commits come from the history of the newest commit, read page by page until the last commit TeamCity knows. Commit numbers grow in the order commits reach Diversion, so no commit is missed, also after a branch reset.
 - Each commit's files come from the API's compare of the commit with its first parent, like `dv show --name-status`. A rename is a removal plus an addition. Folders are left out of the list.
 - One check lists at most 1,000 new commits, and stops after the commit that reaches 200,000 changed paths. Older commits are then left out, and the server log says so.
-- When the token's user cannot read some files, TeamCity does not list them, and the server log says so.
+- When the token's user cannot read some files, TeamCity does not list them, and the server log says so. This does not fail the check, so a token with path rules can still find new commits.
 - An API error, such as 429 (too many requests), fails the check, and TeamCity tries again at the next check.
 
 ### Agent-side checkout
@@ -81,6 +81,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 
 - The server runs the same two commands, with `--full-files`, into a cache dir per VCS root and checkout rules, under TeamCity's caches dir (`<TeamCity data dir>/system/caches/diversion`). A rule with `=>` downloads its repository side, and the patch puts the files at the rule's target path.
 - A full patch holds every file of that dir. An incremental patch holds what the API's compare of the agent's commit with the new commit names.
+- An incremental patch fails when the token's user cannot read some changed files, because the agent would get an incomplete checkout. It also fails when more than 200,000 paths changed; run a clean checkout (a full patch) or use agent-side checkout then.
 - The cache dir holds a full copy of the downloaded paths. For a very large repository, use agent-side checkout.
 - A cache dir that no checkout used for 14 days is deleted, for example after its VCS root was deleted or its checkout rules changed. The check runs at the end of each server-side checkout, and never deletes a dir that a checkout is using.
 

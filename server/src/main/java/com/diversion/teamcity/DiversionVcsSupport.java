@@ -2,7 +2,6 @@ package com.diversion.teamcity;
 
 import com.diversion.teamcity.common.DiversionSettings;
 import com.diversion.teamcity.common.DvCheckout;
-import com.intellij.openapi.diagnostic.Logger;
 import jetbrains.buildServer.buildTriggers.vcs.AbstractVcsPropertiesProcessor;
 import jetbrains.buildServer.serverSide.InvalidProperty;
 import jetbrains.buildServer.serverSide.PropertiesProcessor;
@@ -21,7 +20,9 @@ import java.util.*;
  */
 public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchByCheckoutRules, TestConnectionSupport {
 
-    private static final Logger LOG = Logger.getInstance(DiversionVcsSupport.class.getName());
+
+    /** The most changes one incremental patch holds in memory. */
+    static final int MAX_PATCH_CHANGES = 200_000;
 
     private final ServerCheckout serverCheckout;
 
@@ -85,11 +86,22 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 return;
             }
             List<ApiChange> changes = new ArrayList<>();
-            boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion,
-                    change -> changes.add(change));
+            boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion, change -> {
+                // The edits are held in memory until the compare ends, so their number is capped.
+                if (changes.size() == MAX_PATCH_CHANGES) {
+                    throw new VcsException("More than " + MAX_PATCH_CHANGES + " paths changed from " + fromVersion
+                            + " to " + toVersion + ", which is too many for one incremental patch. Run a clean"
+                            + " checkout of the build, or use agent-side checkout.");
+                }
+                changes.add(change);
+                return true;
+            });
+            // Polling only warns about this, so a token with path rules can still find commits. A
+            // patch without those files would give the agent an incomplete checkout.
             if (restricted) {
-                LOG.warn("The token's user cannot read some files that changed from " + fromVersion + " to "
-                        + toVersion + ", so the patch leaves them out.");
+                throw new VcsException("The API token's user cannot read some files that changed from " + fromVersion
+                        + " to " + toVersion + ", so the patch would be incomplete. Use a token whose user can read"
+                        + " the whole repository.");
             }
             writer.writeEdits(ChangeMapper.edits(changes));
         });
