@@ -45,9 +45,12 @@ public final class DvCheckout {
         output.line("Running: " + DvCli.forLog(signIn, secrets));
         String signInOutput = runner.run(signIn, dir, env, secrets, output, "sign in to Diversion");
         String accountId = DvCli.accountId(signInOutput);
-        if (accountId != null) {
-            env.put("DIVERSION_ACCOUNT_ID", accountId);
+        if (accountId == null) {
+            // Without it, dv download would run as whichever account the OS user signed in last.
+            throw new VcsException("dv authenticate did not say which account it signed in (no \"Logged in as\""
+                    + " line), so the download stops. Update dv, or check the dv output above.");
         }
+        env.put("DIVERSION_ACCOUNT_ID", accountId);
 
         List<String> download = DvCli.download(dv, dir, repoId, commitId, patterns, repair, fullFiles);
         output.line("Running: " + DvCli.forLog(download, secrets));

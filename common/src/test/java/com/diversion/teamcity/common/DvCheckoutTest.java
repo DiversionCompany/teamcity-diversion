@@ -14,6 +14,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class DvCheckoutTest {
 
@@ -21,6 +22,23 @@ public class DvCheckoutTest {
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
+
+    @Test
+    public void noAccountInTheSignInOutputStopsBeforeTheDownload() throws Exception {
+        List<List<String>> commands = new ArrayList<>();
+        DvCheckout.Runner runner = (command, dir, env, secrets, output, what) -> {
+            commands.add(command);
+            return "Some other output\n";
+        };
+        try {
+            DvCheckout.signInAndDownload(runner, "dv", TOKEN, null, new File(temp.getRoot(), "checkout"), "dv.repo.1",
+                    "dv.commit.9", Collections.singletonList("..."), false, false, line -> { });
+            fail("expected VcsException");
+        } catch (jetbrains.buildServer.vcs.VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("did not say which account"));
+        }
+        assertEquals(1, commands.size());
+    }
 
     @Test
     public void signsInThenDownloadsAsTheSignedInAccount() throws Exception {
@@ -47,6 +65,6 @@ public class DvCheckoutTest {
         for (String line : logged) {
             assertFalse(line, line.contains(TOKEN));
         }
-        assertEquals("Running: dv authenticate ***** --server dv.example.com", logged.get(0));
+        assertEquals("Running: dv authenticate --server dv.example.com -- *****", logged.get(0));
     }
 }

@@ -20,9 +20,11 @@ public class DvCliTest {
 
     @Test
     public void authenticateAddsTheServerOnlyWhenSet() {
-        assertEquals(Arrays.asList("dv", "authenticate", TOKEN), DvCli.authenticate("dv", TOKEN, null));
-        assertEquals(Arrays.asList("/opt/dv", "authenticate", TOKEN, "--server", "dv.example.com"),
+        assertEquals(Arrays.asList("dv", "authenticate", "--", TOKEN), DvCli.authenticate("dv", TOKEN, null));
+        assertEquals(Arrays.asList("/opt/dv", "authenticate", "--server", "dv.example.com", "--", TOKEN),
                 DvCli.authenticate("/opt/dv", TOKEN, "dv.example.com"));
+        // A token that looks like a flag stays the last, positional argument.
+        assertEquals(Arrays.asList("dv", "authenticate", "--", "--server"), DvCli.authenticate("dv", "--server", null));
     }
 
     @Test
@@ -45,7 +47,7 @@ public class DvCliTest {
     @Test
     public void forLogHidesTheToken() {
         String line = DvCli.forLog(DvCli.authenticate("dv", TOKEN, null), Collections.singletonList(TOKEN));
-        assertEquals("dv authenticate *****", line);
+        assertEquals("dv authenticate -- *****", line);
         assertFalse(line.contains(TOKEN));
     }
 

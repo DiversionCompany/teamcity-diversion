@@ -26,16 +26,19 @@ public final class DvCli {
     }
 
     /**
-     * {@code dv authenticate <token> [--server <address>]}. dv takes the token only as an argument,
-     * so it is in the process list while the command runs; log the command with {@link #forLog}.
+     * {@code dv authenticate [--server <address>] -- <token>}. The token comes after "--", so a
+     * token that starts with "-" is not read as a flag. dv takes the token only as an argument, so
+     * it is in the process list while the command runs; log the command with {@link #forLog}.
      */
     @NotNull
     public static List<String> authenticate(@NotNull String dv, @NotNull String token, @Nullable String serverAddress) {
-        List<String> command = new ArrayList<>(Arrays.asList(dv, "authenticate", token));
+        List<String> command = new ArrayList<>(Arrays.asList(dv, "authenticate"));
         if (serverAddress != null) {
             command.add("--server");
             command.add(serverAddress);
         }
+        command.add("--");
+        command.add(token);
         return command;
     }
 
