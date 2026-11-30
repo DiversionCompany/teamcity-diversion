@@ -8,11 +8,14 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -70,6 +73,30 @@ public class DirCleanerTest {
         assertFalse(junction.exists());
         assertEquals(FileVisitResult.CONTINUE, visitor.preVisitDirectory(root.toPath(), junctionAttributes()));
         assertTrue(root.exists());
+    }
+
+    @Test
+    public void aLinkThatFailsToOpenIsDeletedAndOtherFailuresStop() throws Exception {
+        // On Windows a junction whose target is gone reaches visitFileFailed; a broken symlink
+        // stands in for it here.
+        assumeSymlinks();
+        File root = temp.newFolder("checkout2");
+        Path broken = new File(root, "broken").toPath();
+        Files.createSymbolicLink(broken, new File(root, "gone").toPath());
+        DirCleaner.DeleteVisitor visitor = new DirCleaner.DeleteVisitor(root.toPath());
+
+        assertEquals(FileVisitResult.CONTINUE, visitor.visitFileFailed(broken, new IOException("cannot open")));
+        assertFalse(Files.exists(broken, LinkOption.NOFOLLOW_LINKS));
+
+        File locked = new File(root, "locked.txt");
+        Files.write(locked.toPath(), new byte[]{1});
+        try {
+            visitor.visitFileFailed(locked.toPath(), new IOException("in use"));
+            fail("expected the failure to be passed on");
+        } catch (IOException e) {
+            assertEquals("in use", e.getMessage());
+        }
+        assertTrue(locked.exists());
     }
 
     @Test

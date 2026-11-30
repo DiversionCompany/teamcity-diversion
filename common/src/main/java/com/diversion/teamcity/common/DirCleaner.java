@@ -74,6 +74,11 @@ public final class DirCleaner {
 
         @Override
         public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
+            // A junction whose target is gone fails to open before preVisitDirectory sees it.
+            if (FileLinks.isLink(file)) {
+                deleteEntry(file);
+                return FileVisitResult.CONTINUE;
+            }
             throw e;
         }
 
