@@ -2,7 +2,6 @@ package com.diversion.teamcity;
 
 import jetbrains.buildServer.vcs.CheckoutRules;
 import jetbrains.buildServer.vcs.VcsException;
-import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -30,7 +29,7 @@ public class PatchWriterTest {
 
     @Test
     public void fullPatchSkipsSymbolicLinksAndDiversionFolders() throws Exception {
-        assumeSymlinks();
+        TestOs.assumeSymlinks();
         File outside = temp.newFolder("outside");
         write(new File(outside, "secret.txt"));
         File dir = temp.newFolder("download");
@@ -65,7 +64,7 @@ public class PatchWriterTest {
 
     @Test
     public void editsRemoveBeforeTheyWriteAndSkipSymbolicLinks() throws Exception {
-        assumeSymlinks();
+        TestOs.assumeSymlinks();
         File dir = temp.newFolder("download");
         write(new File(dir, "a.txt"));
         write(new File(dir, "b.txt"));
@@ -119,7 +118,7 @@ public class PatchWriterTest {
 
     @Test
     public void editsDoNotReadThroughASymbolicLinkedFolder() throws Exception {
-        assumeSymlinks();
+        TestOs.assumeSymlinks();
         File outside = temp.newFolder("outside");
         write(new File(outside, "passwd"));
         File dir = temp.newFolder("download");
@@ -134,7 +133,7 @@ public class PatchWriterTest {
 
     @Test
     public void editsDoNotReadThroughALinkToTheDiversionFolder() throws Exception {
-        assumeSymlinks();
+        TestOs.assumeSymlinks();
         File dir = temp.newFolder("download");
         write(new File(dir, ".diversion/credentials"));
         Files.createSymbolicLink(new File(dir, "linkdir").toPath(), new File(dir, ".diversion").toPath());
@@ -148,7 +147,7 @@ public class PatchWriterTest {
 
     @Test
     public void fullPatchSkipsAJunction() throws Exception {
-        // Java reports a Windows junction as a folder that is also "other"; CI runs on Linux.
+        // Java reports a Windows junction as a folder that is also "other"; faked so this runs on every OS.
         File dir = temp.newFolder("download");
         File junction = new File(dir, "junction");
         write(new File(junction, "secret.txt"));
@@ -169,6 +168,38 @@ public class PatchWriterTest {
                 .fullPatchVisitor(dir.toPath(), false).preVisitDirectory(junction.toPath(), other);
 
         assertEquals(java.nio.file.FileVisitResult.SKIP_SUBTREE, result);
+        assertTrue(builder.calls.isEmpty());
+    }
+
+    @Test
+    public void fullPatchSkipsRealWindowsJunctions() throws Exception {
+        TestOs.assumeWindows();
+        File outside = temp.newFolder("outside");
+        write(new File(outside, "secret.txt"));
+        File dir = temp.newFolder("download");
+        write(new File(dir, "a.txt"));
+        write(new File(dir, ".diversion/credentials"));
+        TestOs.junction(new File(dir, "junction").toPath(), outside.toPath());
+        TestOs.junction(new File(dir, "toconfig").toPath(), new File(dir, ".diversion").toPath());
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir).writeAll(false);
+
+        assertEquals(Collections.singletonList("create a.txt mode=null = a.txt"), builder.calls);
+    }
+
+    @Test
+    public void editsDoNotReadThroughARealWindowsJunction() throws Exception {
+        TestOs.assumeWindows();
+        File outside = temp.newFolder("outside");
+        write(new File(outside, "secret.txt"));
+        File dir = temp.newFolder("download");
+        TestOs.junction(new File(dir, "junction").toPath(), outside.toPath());
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir)
+                .writeEdits(ChangeMapper.edits(Collections.singletonList(added("junction/secret.txt"))));
+
         assertTrue(builder.calls.isEmpty());
     }
 
@@ -221,10 +252,6 @@ public class PatchWriterTest {
                 new ChangeMapper.Edit(ChangeMapper.Kind.REMOVE, "bad\0name", 33188),
                 new ChangeMapper.Edit(ChangeMapper.Kind.REMOVE, "gone.txt", 33188)));
         assertEquals(Collections.singletonList("delete gone.txt"), builder.calls);
-    }
-
-    static void assumeSymlinks() {
-        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
     }
 
     static void write(File file) throws IOException {
