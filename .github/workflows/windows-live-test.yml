@@ -1,7 +1,8 @@
 name: Windows live test
 
 # Runs a real TeamCity server and build agent on Windows with this plugin. When the secret
-# DV_TEST_API_TOKEN is set, it also tests checkouts against the Diversion test environment.
+# DV_TEST_API_TOKEN is set, it also makes a throwaway repo in the Diversion test environment,
+# tests checkouts of it, and deletes it.
 
 on:
   push:
@@ -55,16 +56,37 @@ jobs:
       - name: Start TeamCity
         run: ./live-test/windows/start-teamcity.ps1 -PluginZip build/target/teamcity-diversion-vcs.zip
 
-      - name: Diversion tests
+      - name: Check for the Diversion token
+        id: gate
         env:
           DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
-          DV_TEST_REPO_ID: ${{ vars.DV_TEST_REPO_ID }}
         run: |
-          if (-not $env:DV_TEST_API_TOKEN) {
+          if ($env:DV_TEST_API_TOKEN) {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'run=true'
+          } else {
             Write-Output 'No DV_TEST_API_TOKEN: Diversion tests skipped'
-            exit 0
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'run=false'
           }
-          ./live-test/windows/run-diversion-tests.ps1
+
+      - name: Create the test repo
+        id: create-repo
+        if: steps.gate.outputs.run == 'true'
+        env:
+          DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
+        run: ./live-test/windows/test-repo.ps1 -Action Create
+
+      - name: Diversion tests
+        if: steps.gate.outputs.run == 'true'
+        env:
+          DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
+        run: ./live-test/windows/run-diversion-tests.ps1
+
+      # Runs also when the tests fail. The repo ID comes from GITHUB_ENV, set right after create.
+      - name: Delete the test repo
+        if: always() && steps.create-repo.outcome != 'skipped'
+        env:
+          DV_TEST_API_TOKEN: ${{ secrets.DV_TEST_API_TOKEN }}
+        run: ./live-test/windows/test-repo.ps1 -Action Delete
 
       - name: Check the logs for the token
         id: token-check

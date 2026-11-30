@@ -73,7 +73,7 @@ Write-Output "Started the TeamCity server, process $($server.Id)"
 
 $serverLog = Join-Path $tcLogs 'teamcity-server.log'
 $state = @{ licenseAccepted = $false }
-$token = Wait-Until -What 'TeamCity server REST API' -TimeoutSec 600 -IntervalSec 5 -Condition {
+$token = Wait-Until -What 'TeamCity server REST API' -TimeoutSec 300 -IntervalSec 5 -Condition {
     if ($server.HasExited) { return 'exited' }
     if (-not $state.licenseAccepted) {
         # A new server waits until someone accepts the license agreement on its maintenance page.
@@ -90,8 +90,16 @@ $token = Wait-Until -What 'TeamCity server REST API' -TimeoutSec 600 -IntervalSe
     if (-not $line) { return $null }
     $token = $line.Matches[0].Groups[1].Value
     $env:TC_TOKEN = $token
+    # TEMP diagnostic: show what /app/rest/server answers.
+    $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$token"))
+    foreach ($path in '/app/rest/server', '/httpAuth/app/rest/server') {
+        $r = Invoke-WebRequest -Uri "$TcUrl$path" -Headers @{ Authorization = "Basic $basic"; Accept = 'application/json' } `
+            -SkipHttpErrorCheck -MaximumRedirection 0 -UseBasicParsing -ErrorAction SilentlyContinue
+        $body = "$($r.Content)"
+        Write-Host "DIAG $path -> $($r.StatusCode) $($r.Headers['Content-Type']) $($r.Headers['Location']) $($body.Substring(0, [Math]::Min(300, $body.Length)))"
+    }
     $info = Invoke-Tc -Path '/app/rest/server'
-    if ($info.version) { return $token }
+    if ($info.PSObject.Properties['version']) { return $token }
 }
 if ($token -eq 'exited') { throw "The TeamCity server exited with code $($server.ExitCode)" }
 $env:TC_TOKEN = $token
@@ -132,13 +140,11 @@ Set-Content -Path $agentConf -Encoding ascii -Value @(
     'tempDir=../temp'
     'systemDir=../system'
 )
-Push-Location (Join-Path $TcAgentHome 'bin')
-try {
-    & cmd.exe /c 'agent.bat start'
-    if ($LASTEXITCODE -ne 0) { throw "agent.bat start failed with code $LASTEXITCODE" }
-} finally {
-    Pop-Location
-}
+# Output goes to files: a child that holds this step's output pipe keeps the step from ending.
+$agentStart = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'agent.bat', 'start' -PassThru -Wait `
+    -WorkingDirectory (Join-Path $TcAgentHome 'bin') -RedirectStandardOutput (Join-Path $tcLogs 'agent-start.out') `
+    -RedirectStandardError (Join-Path $tcLogs 'agent-start.err')
+if ($agentStart.ExitCode -ne 0) { throw "agent.bat start failed with code $($agentStart.ExitCode)" }
 
 $agentFields = 'id,name,connected,authorized,enabled,uptodate'
 $agent = Wait-Until -What 'the agent to register' -TimeoutSec 300 -IntervalSec 5 -Condition {

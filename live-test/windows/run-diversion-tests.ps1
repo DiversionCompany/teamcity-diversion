@@ -3,9 +3,9 @@
 #
 # Needs:
 #   DV_TEST_API_TOKEN       Diversion API token (dvk_...) of the test environment. Never printed.
-#   DV_TEST_REPO_ID         dv.repo.<uuid> of a throwaway repo. The test replaces all its files.
+#   DV_TEST_REPO_ID         dv.repo.<uuid> of the throwaway repo (test-repo.ps1 Create sets it)
 # Optional:
-#   DV_TEST_BRANCH          branch to build (default main)
+#   DV_TEST_BRANCH          branch to build (default main; test-repo.ps1 Create sets it)
 #   DV_TEST_API_URL         default https://api.test.diversion.dev/v0
 #   DV_TEST_SERVER_ADDRESS  default empty: dvt signs in to the test environment by itself
 #   DV_TEST_LARGE_MB        size of the commit that the stop case downloads (default 300)
@@ -138,7 +138,8 @@ function Save-BuildLog {
         Invoke-Tc -Path "/httpAuth/downloadBuildLog.html?buildId=$Id" -Accept 'text/plain' |
             Set-Content -Path (Join-Path $buildLogs "build-$Id.log") -Encoding utf8
     } catch {
-        Write-Output "Could not save the log of build $Id`: $_"
+        # Write-Host, not Write-Output: Wait-Build returns what this function outputs.
+        Write-Host "Could not save the log of build $Id`: $_"
     }
 }
 
@@ -173,7 +174,7 @@ function Wait-TeamCityKnows {
             @($changes.change)[0].version -eq $Commit
         } | Out-Null
     } catch {
-        Write-Output "TeamCity did not list $Commit yet; the build checks for changes itself: $_"
+        Write-Host "TeamCity did not list $Commit yet; the build checks for changes itself: $_"
     }
 }
 
@@ -235,10 +236,11 @@ function Get-DownloadProcesses {
 # --- Setup ----------------------------------------------------------------------------------
 
 Write-Output '=== Setup'
+# Same form as the plugin: the token after '--', so it is never read as a flag.
 if ($serverAddress) {
-    Invoke-Dvt authenticate $token '--server' $serverAddress | Out-Null
+    Invoke-Dvt authenticate '--server' $serverAddress '--' $token | Out-Null
 } else {
-    Invoke-Dvt authenticate $token | Out-Null
+    Invoke-Dvt authenticate '--' $token | Out-Null
 }
 Invoke-Dvt clone $repoId $wc '--new-workspace' '--ref' $branch | Out-Null
 Write-Elapsed 'Cloned the test repo' $start
@@ -293,7 +295,6 @@ Write-Elapsed 'Made the TeamCity project, VCS root and build configurations' $st
 # --- Cases ----------------------------------------------------------------------------------
 
 Invoke-Case 'first checkout' -Clean {
-    Get-ChildItem -LiteralPath $wc -Force | Where-Object Name -ne '.diversion' | Remove-Item -Recurse -Force
     Write-TextFile 'run.txt' "run $env:GITHUB_RUN_ID $(Get-Date -Format o)"
     Write-TextFile 'readme.txt' 'readme'
     Write-TextFile 'src\main.c' 'int main() { return 0; }'
@@ -422,17 +423,7 @@ try {
     foreach ($mode in $modes.Keys) { Add-Result $case $mode $false "error: $_" }
 }
 
-# --- Cleanup and report ---------------------------------------------------------------------
-
-try {
-    Remove-Item -LiteralPath (Join-Path $wc 'large') -Recurse -Force -ErrorAction SilentlyContinue
-    New-Commit 'Windows live test: remove the large files' | Out-Null
-    Push-Location $wc
-    Invoke-Dvt workspace delete '-f' | Out-Null
-    Pop-Location
-} catch {
-    Write-Output "Cleanup failed (the next run starts clean anyway): $_"
-}
+# --- Report ---------------------------------------------------------------------------------
 
 $summary = [System.Collections.Generic.List[string]]::new()
 $summary.Add('### Diversion checkout on Windows')
