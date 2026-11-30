@@ -23,7 +23,8 @@ final class DiversionPaths {
     private static final Pattern COMMIT_ID = Pattern.compile("dv\\.commit\\.(\\d+)");
     /** The Diversion workspace folder. A file there would make dv on the agent use the server's settings. */
     private static final String DIVERSION_FOLDER = ".diversion";
-    private static final Pattern SHORT_DIVERSION_NAME = Pattern.compile("(?i)divers~[0-9]+");
+    /** "DIVERS~1", or a hash name such as "DI58E0~1" when the parent already has 4 short names "DIVERS~n". */
+    private static final Pattern SHORT_DIVERSION_NAME = Pattern.compile("(?i)divers~[0-9]+|di[0-9a-f]{4}~[0-9]+");
 
     private DiversionPaths() {
     }
@@ -47,7 +48,7 @@ final class DiversionPaths {
 
     /**
      * Windows ignores the letter case and trailing dots and spaces, and also opens a folder by its
-     * 8.3 short name, so ".DIVERSION." and "DIVERS~1" can both name the ".diversion" folder.
+     * 8.3 short name, so ".DIVERSION.", "DIVERS~1" and "DI58E0~1" can all name the ".diversion" folder.
      */
     private static boolean isDiversionFolder(@NotNull String segment) {
         // An NTFS stream name such as ".diversion::$INDEX_ALLOCATION" opens the folder itself.

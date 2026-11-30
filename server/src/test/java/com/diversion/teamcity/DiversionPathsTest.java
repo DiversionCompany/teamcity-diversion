@@ -61,6 +61,9 @@ public class DiversionPathsTest {
     public void windowsSpellingsOfTheDiversionFolderAreUnsafe() {
         assertFalse(DiversionPaths.isSafeRelativePath("DIVERS~1./config"));
         assertFalse(DiversionPaths.isSafeRelativePath("a/divers~2 . /config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("DI58E0~1/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("a/di0f3c~2/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("DIG8E0~1/config"));
         assertFalse(DiversionPaths.isSafeRelativePath(".diversion::$INDEX_ALLOCATION/config"));
         assertFalse(DiversionPaths.isSafeRelativePath("a/.DIVERSION:stream"));
         assertTrue(DiversionPaths.isSafeRelativePath("a/diversion-notes.txt"));
@@ -172,7 +175,7 @@ public class DiversionPathsTest {
     public void aHashedShortNameOfTheDiversionFolderIsUnsafe() throws Exception {
         TestOs.assumeWindows();
         File work = temp.newFolder("hashed");
-        // From the fifth name with the same first six letters, Windows makes the 8.3 short name from a hash.
+        // After 4 short names "DIVERS~n", Windows makes the next short name from a hash of the long name.
         for (String name : Arrays.asList("diversion-a", "diversion-b", "diversion-c", "diversion-d", "diversion-e")) {
             assertTrue(new File(work, name).mkdirs());
         }
