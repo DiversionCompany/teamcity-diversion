@@ -72,34 +72,27 @@ $server = Start-Process -FilePath $java -ArgumentList $serverArgs -WorkingDirect
 Write-Output "Started the TeamCity server, process $($server.Id)"
 
 $serverLog = Join-Path $tcLogs 'teamcity-server.log'
-$state = @{ licenseAccepted = $false }
 $token = Wait-Until -What 'TeamCity server REST API' -TimeoutSec 300 -IntervalSec 5 -Condition {
     if ($server.HasExited) { return 'exited' }
-    if (-not $state.licenseAccepted) {
-        # A new server waits until someone accepts the license agreement on its maintenance page.
-        $page = Invoke-WebRequest -Uri "$TcUrl/mnt" -SessionVariable session -UseBasicParsing
-        if ($page.Content -match 'acceptLicenseAgreement' -and $page.Content -match 'tc-csrf-token" content="([^"]+)"') {
-            Invoke-WebRequest -Uri "$TcUrl/mnt/do/acceptLicenseAgreement" -Method Post -WebSession $session `
-                -Headers @{ 'X-TC-CSRF-Token' = $Matches[1] } -UseBasicParsing | Out-Null
-            $state.licenseAccepted = $true
-            Write-Host 'Accepted the TeamCity license agreement'
-
-        }
-    }
     $line = Select-String -Path $serverLog -Pattern 'Super user authentication token: (\d+)' | Select-Object -Last 1
     if (-not $line) { return $null }
     $token = $line.Matches[0].Groups[1].Value
-    $env:TC_TOKEN = $token
-    # TEMP diagnostic: show what /app/rest/server answers.
-    $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$token"))
-    foreach ($path in '/app/rest/server', '/httpAuth/app/rest/server') {
-        $r = Invoke-WebRequest -Uri "$TcUrl$path" -Headers @{ Authorization = "Basic $basic"; Accept = 'application/json' } `
-            -SkipHttpErrorCheck -MaximumRedirection 0 -UseBasicParsing -ErrorAction SilentlyContinue
-        $body = "$($r.Content)"
-        Write-Host "DIAG $path -> $($r.StatusCode) $($r.Headers['Content-Type']) $($r.Headers['Location']) $($body.Substring(0, [Math]::Min(300, $body.Length)))"
+    $auth = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$token")) }
+    $response = Invoke-WebRequest -Uri "$TcUrl/app/rest/server" -Headers ($auth + @{ Accept = 'application/json' }) `
+        -MaximumRedirection 0 -SkipHttpErrorCheck -UseBasicParsing -ErrorAction SilentlyContinue
+    if ($response.StatusCode -eq 200) { return $token }
+    # A new server sends every request to the license agreement until someone accepts it. The
+    # form needs the CSRF token of the session that posts it.
+    if ("$($response.Headers['Location'])" -like '*showAgreement.html*') {
+        $page = Invoke-WebRequest -Uri "$TcUrl/showAgreement.html" -Headers $auth -SessionVariable session -UseBasicParsing
+        $csrf = if ($page.Content -match 'tc-csrf-token" content="([^"]+)"') { $Matches[1] } else {
+            (Invoke-WebRequest -Uri "$TcUrl/authenticationTest.html?csrf" -Headers $auth -WebSession $session -UseBasicParsing).Content.Trim()
+        }
+        Invoke-WebRequest -Uri "$TcUrl/showAgreement.html" -Method Post -WebSession $session `
+            -Headers ($auth + @{ 'X-TC-CSRF-Token' = $csrf }) -Body @{ accept = 'true'; Continue = 'Continue' } `
+            -MaximumRedirection 0 -SkipHttpErrorCheck -UseBasicParsing | Out-Null
+        Write-Host 'Accepted the TeamCity license agreement'
     }
-    $info = Invoke-Tc -Path '/app/rest/server'
-    if ($info.PSObject.Properties['version']) { return $token }
 }
 if ($token -eq 'exited') { throw "The TeamCity server exited with code $($server.ExitCode)" }
 $env:TC_TOKEN = $token
