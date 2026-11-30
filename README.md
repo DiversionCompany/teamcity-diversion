@@ -42,9 +42,9 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - **Diversion executable:** it now applies on the agents too. If it holds a path that exists only on the server, agent-side checkout fails: set it back to `dv`, or to a path that is the same on the server and the agents.
 - **Working Directory:** the setting is gone, and the plugin ignores the old value. On the server, run `dv unregister` in the old clone, then delete it.
 - **Agent checkout dirs:** earlier versions ran `dv clone` in them, so each one is a registered Diversion workspace that the dv agent keeps syncing. Adding the token changes the VCS settings, so TeamCity usually moves the old checkout dir to `<agent work dir>/.old` and uses a new checkout dir before the plugin runs. Clean up by hand on each agent that used agent-side checkout, as the OS user that runs the agent:
-  1. Find the old workspaces: open the dv config file (`~/.diversion/config.json`, on Windows `%USERPROFILE%\.diversion\config.json`) and look in `workspaces` for paths under the agent's work dir, `.old` included.
-  2. In each of those dirs that still exists, run `dv unregister -f`.
-  3. Delete the dirs, or let TeamCity clean `.old`.
+  1. Find the old workspaces: open the dv config file (`~/.diversion/config.json`, on Windows `%USERPROFILE%\.diversion\config.json`) and look in `workspaces` for paths under the agent's work dir. The Desktop app shows them as paused, with "Workspace directory not found".
+  2. For each path that still exists, run `dv unregister -f` in it. `dv` finds the workspace from the `dv.ws.*` file in the dir's `.diversion` folder.
+  3. When TeamCity has already deleted the dir, the registration stays paused and syncs nothing. Disconnect it in the Desktop app if the agent has one; otherwise it does no harm.
 
   When an old workspace is still in the checkout dir that a build uses, the plugin finds it (a `dv.ws.*` file in its `.diversion` folder), runs `dv unregister -f`, empties the dir and downloads again with `--repair`.
 - `dv login` on the server and the agents is no longer needed: the plugin signs `dv` in with the token.
