@@ -32,7 +32,7 @@ TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
    - Copy the webhook secret (`whsec_...`) into the VCS root's **Webhook secret** field.
 5. **Checkout mode:** in the build configuration's Version Control Settings, choose agent-side checkout (recommended for large repositories) or server-side checkout.
 
-For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
+For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. Each field also works alone: set only **API URL** when TeamCity must call another API while `dv` signs in to Diversion cloud. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
 
 When the TeamCity server reaches the internet through a proxy, add `-Dhttps.proxyHost=<host> -Dhttps.proxyPort=<port>` to `TEAMCITY_SERVER_OPTS`. The plugin's API calls use these Java proxy settings; `dv` does not read them.
 
@@ -41,7 +41,12 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - **API token:** each Diversion VCS root now needs one. Until you add it, change detection fails with "The VCS root has no Diversion API token".
 - **Diversion executable:** it now applies on the agents too. If it holds a path that exists only on the server, agent-side checkout fails: set it back to `dv`, or to a path that is the same on the server and the agents.
 - **Working Directory:** the setting is gone, and the plugin ignores the old value. On the server, run `dv unregister` in the old clone, then delete it.
-- **Agent checkout dirs:** earlier versions ran `dv clone` in them. The first build after the upgrade finds that workspace, runs `dv unregister -f` in it, empties the dir and downloads again with `--repair`.
+- **Agent checkout dirs:** earlier versions ran `dv clone` in them, so each one is a registered Diversion workspace that the dv agent keeps syncing. Adding the token changes the VCS settings, so TeamCity usually moves the old checkout dir to `<agent work dir>/.old` and uses a new checkout dir before the plugin runs. Clean up by hand on each agent that used agent-side checkout, as the OS user that runs the agent:
+  1. Find the old workspaces: open the dv config file (`~/.diversion/config.json`, on Windows `%USERPROFILE%\.diversion\config.json`) and look in `workspaces` for paths under the agent's work dir, `.old` included.
+  2. In each of those dirs that still exists, run `dv unregister -f`.
+  3. Delete the dirs, or let TeamCity clean `.old`.
+
+  When an old workspace is still in the checkout dir that a build uses, the plugin finds it (a `dv.ws.*` file in its `.diversion` folder), runs `dv unregister -f`, empties the dir and downloads again with `--repair`.
 - `dv login` on the server and the agents is no longer needed: the plugin signs `dv` in with the token.
 
 ## VCS root settings
@@ -52,8 +57,8 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 | Branch name | `main` | the branch that TeamCity builds |
 | API token | (required) | Diversion API token, stored as a password |
 | Webhook secret | no webhook | the `whsec_...` secret of the Diversion webhook |
-| API URL | `https://api.diversion.dev/v0` | Diversion API of a self-hosted deployment |
-| Server address | Diversion cloud | address of a self-hosted deployment, for `dv authenticate --server` |
+| API URL | `https://api.diversion.dev/v0` | the Diversion API that TeamCity calls; set it for a self-hosted deployment |
+| Server address | Diversion cloud | address of a self-hosted deployment, for `dv authenticate --server`; set it for a self-hosted deployment |
 | Diversion executable | `dv` | name or full path of `dv`, on the server and on the agents |
 
 ## How it works
@@ -73,6 +78,7 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 2. `dv download --dir <checkout dir> --repo <repo> --ref <commit> -- <paths>`.
 
 - The paths come from the checkout rules: `+:Source` downloads `Source`. Exclude rules are ignored, so dv downloads the excluded files too. Rules with wildcards download the whole repository. Rules with `=>` are not supported agent-side; use server-side checkout for them.
+- `dv download` keeps its temp files in a `.diversion` folder in the checkout dir. That folder does not make the dir a workspace: nothing syncs it.
 - A later build downloads only the changes since the last download into the same dir. It also deletes files that the commit no longer has, if dv wrote them. Files that the build made stay.
 - A clean checkout deletes the contents of the checkout dir first, then runs `dv download --repair`. Links and junctions in the dir are deleted as entries; what they point to stays.
 - With TedFS on, the agent writes TedFS stubs, as `dv download` does by default.
@@ -84,6 +90,11 @@ When the TeamCity server reaches the internet through a proxy, add `-Dhttps.prox
 - An incremental patch fails when the token's user cannot read some changed files, because the agent would get an incomplete checkout. It also fails when more than 200,000 paths changed; run a clean checkout (a full patch) or use agent-side checkout then.
 - The cache dir holds a full copy of the downloaded paths. For a very large repository, use agent-side checkout.
 - A cache dir that no checkout used for 14 days is deleted, for example after its VCS root was deleted or its checkout rules changed. The check runs at the end of each server-side checkout, and never deletes a dir that a checkout is using.
+
+### Logs and stopping
+
+- The server logs the plugin's messages to `teamcity-vcs.log` (category `jetbrains.buildServer.VCS.diversion`). Agent-side checkout writes to the build log.
+- A stopped build stops its `dv` command. A `dv` command that runs longer than 4 hours is stopped, and the checkout fails.
 
 ## Security
 
