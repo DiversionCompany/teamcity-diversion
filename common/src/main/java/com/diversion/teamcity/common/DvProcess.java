@@ -10,6 +10,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Runs dv and passes its output on line by line, with repeated progress lines thinned out by {@link DvOutputFilter}. */
 public final class DvProcess {
@@ -26,18 +28,31 @@ public final class DvProcess {
     private DvProcess() {
     }
 
+    /** A dv command that runs longer is stopped. A clean download of a very large repo takes hours. */
+    public static final long TIMEOUT_MILLIS = TimeUnit.HOURS.toMillis(4);
+    /** After dv ends, a process it started may keep the output open; the build must not wait for it. */
+    private static final long OUTPUT_DRAIN_MILLIS = 30_000;
+
     /**
-     * Runs the command and waits for it to end.
+     * Runs the command and waits for it to end. When the calling thread is interrupted (TeamCity
+     * stops a build that way) or {@link #TIMEOUT_MILLIS} passes, dv is stopped.
      *
      * @param secrets values that never reach the output, the log or an error message
      * @param what    what the command does, for the error message: "sign in to Diversion"
      * @return the output, at most the first 64K characters, with the secrets hidden
-     * @throws VcsException when dv cannot start or ends with an exit code other than 0
+     * @throws VcsException when dv cannot start, ends with an exit code other than 0, or is stopped
      */
     @NotNull
     public static String run(@NotNull List<String> command, @NotNull File workingDir,
                              @NotNull Map<String, String> env, @NotNull List<String> secrets,
                              @NotNull Output output, @NotNull String what) throws VcsException {
+        return run(command, workingDir, env, secrets, output, what, TIMEOUT_MILLIS);
+    }
+
+    @NotNull
+    static String run(@NotNull List<String> command, @NotNull File workingDir, @NotNull Map<String, String> env,
+                      @NotNull List<String> secrets, @NotNull Output output, @NotNull String what,
+                      long timeoutMillis) throws VcsException {
         ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).directory(workingDir);
         builder.environment().putAll(env);
         Process process;
@@ -47,30 +62,52 @@ public final class DvProcess {
             throw new VcsException("Could not " + what + ": cannot run " + command.get(0) + ". Install the Diversion CLI"
                     + " or set the Diversion executable of the VCS root. " + DvCli.hide(String.valueOf(e.getMessage()), secrets));
         }
+        Lines lines = new Lines(secrets, output);
+        AtomicReference<IOException> readError = new AtomicReference<>();
+        // A blocked read cannot be interrupted, so the output is read on its own thread.
+        Thread reader = new Thread(() -> {
+            try (InputStream stdout = process.getInputStream()) {
+                readLines(stdout, lines);
+            } catch (IOException e) {
+                readError.set(e);
+            }
+        }, "dv output: " + what);
+        reader.setDaemon(true);
         try {
             // dv must fail, not wait, when it asks a question.
             process.getOutputStream().close();
-            Lines lines = new Lines(secrets, output);
-            try (InputStream stdout = process.getInputStream()) {
-                readLines(stdout, lines);
+            reader.start();
+            if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
+                throw new VcsException("dv did not " + what + " within " + duration(timeoutMillis) + ", so it was"
+                        + " stopped. Last output lines:\n" + lines.lastLines());
             }
-            int exitCode = process.waitFor();
+            reader.join(OUTPUT_DRAIN_MILLIS);
+            if (readError.get() != null) {
+                throw new VcsException("Could not " + what + ": reading the output of dv failed. "
+                        + DvCli.hide(String.valueOf(readError.get().getMessage()), secrets));
+            }
+            int exitCode = process.exitValue();
             if (exitCode != 0) {
                 throw new VcsException("Could not " + what + " (dv exit code " + exitCode + "). Last output lines:\n"
-                        + lines.filter.lastLines());
+                        + lines.lastLines());
             }
-            return lines.kept.toString();
+            return lines.kept();
         } catch (IOException e) {
-            throw new VcsException("Could not " + what + ": reading the output of dv failed. "
-                    + DvCli.hide(String.valueOf(e.getMessage()), secrets));
+            throw new VcsException("Could not " + what + ": " + DvCli.hide(String.valueOf(e.getMessage()), secrets));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new VcsException("Stopped while waiting for dv to " + what);
+            throw new VcsException("Stopped while waiting for dv to " + what + ". dv was stopped too.");
         } finally {
             if (process.isAlive()) {
-                process.destroy();
+                process.destroyForcibly();
             }
         }
+    }
+
+    @NotNull
+    private static String duration(long millis) {
+        long hours = TimeUnit.MILLISECONDS.toHours(millis);
+        return hours > 0 && TimeUnit.HOURS.toMillis(hours) == millis ? hours + " hours" : millis + " ms";
     }
 
     /**
@@ -114,16 +151,25 @@ public final class DvProcess {
     private static final class Lines implements Output {
         private final List<String> secrets;
         private final Output output;
-        final DvOutputFilter filter = new DvOutputFilter(System::currentTimeMillis);
-        final StringBuilder kept = new StringBuilder();
+        private final DvOutputFilter filter = new DvOutputFilter(System::currentTimeMillis);
+        private final StringBuilder kept = new StringBuilder();
 
         Lines(@NotNull List<String> secrets, @NotNull Output output) {
             this.secrets = secrets;
             this.output = output;
         }
 
+        // The reader thread writes; the waiting thread reads after a timeout or the end.
+        synchronized String lastLines() {
+            return filter.lastLines();
+        }
+
+        synchronized String kept() {
+            return kept.toString();
+        }
+
         @Override
-        public void line(@NotNull String raw) {
+        public synchronized void line(@NotNull String raw) {
             String line = DvCli.hide(raw, secrets);
             if (kept.length() < MAX_KEPT_OUTPUT_CHARS) {
                 kept.append(line).append('\n');
