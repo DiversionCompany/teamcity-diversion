@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Scanner;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -63,7 +64,11 @@ public class DiversionPathsTest {
         assertFalse(DiversionPaths.isSafeRelativePath("a/divers~2 . /config"));
         assertFalse(DiversionPaths.isSafeRelativePath("DI58E0~1/config"));
         assertFalse(DiversionPaths.isSafeRelativePath("a/di0f3c~2/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("DI58E~10/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("DIVER~10/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("D~100000/config"));
         assertTrue(DiversionPaths.isSafeRelativePath("DIG8E0~1/config"));
+        assertTrue(DiversionPaths.isSafeRelativePath("DIVERSI~1/config"));
         assertFalse(DiversionPaths.isSafeRelativePath(".diversion::$INDEX_ALLOCATION/config"));
         assertFalse(DiversionPaths.isSafeRelativePath("a/.DIVERSION:stream"));
         assertTrue(DiversionPaths.isSafeRelativePath("a/diversion-notes.txt"));
@@ -191,8 +196,18 @@ public class DiversionPathsTest {
 
     /** The 8.3 short name of the entry, or its long name when the volume makes no short names. */
     private static String shortName(File entry) throws Exception {
-        String output = TestOs.runCmd("for", "%I", "in", "(" + entry.getAbsolutePath() + ")", "do", "@echo", "%~snxI");
-        return output.trim();
+        // PowerShell, not "for %I in (...)": cmd cannot parse that when the path has a space.
+        String path = entry.getAbsolutePath().replace("'", "''");
+        Process process = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "(New-Object -ComObject Scripting.FileSystemObject).GetFolder('" + path + "').ShortName")
+                .redirectErrorStream(true).start();
+        process.getOutputStream().close();
+        String output;
+        try (Scanner scanner = new Scanner(process.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+            output = scanner.hasNext() ? scanner.next().trim() : "";
+        }
+        assertEquals("short name of " + entry + ": " + output, 0, process.waitFor());
+        return output;
     }
 
     /** True when the name opens the ".diversion" folder through java.io or through cmd.exe. */
