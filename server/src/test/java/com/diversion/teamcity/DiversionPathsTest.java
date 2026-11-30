@@ -62,4 +62,22 @@ public class DiversionPathsTest {
         assertFalse(DiversionPaths.isReadableInside(work, new File(work, "linkdir"), "linkdir"));
         assertTrue(DiversionPaths.isReadableInside(work, new File(work, "missing.txt"), "missing.txt"));
     }
+
+    @Test
+    public void readingIsRefusedThroughALinkThatPointsInsideTheDir() throws Exception {
+        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
+        File work = temp.newFolder("work");
+        assertTrue(new File(work, ".diversion").mkdirs());
+        Files.write(new File(work, ".diversion/credentials").toPath(), new byte[]{1});
+        assertTrue(new File(work, "real").mkdirs());
+        Files.write(new File(work, "real/file.txt").toPath(), new byte[]{1});
+        Files.createSymbolicLink(new File(work, "toconfig").toPath(), new File(work, ".diversion").toPath());
+        Files.createSymbolicLink(new File(work, "tosibling").toPath(), new File(work, "real").toPath());
+        Files.createSymbolicLink(new File(work, "toself").toPath(), work.toPath());
+
+        assertFalse(DiversionPaths.isReadableInside(work, new File(work, "toconfig/credentials"), "toconfig/credentials"));
+        assertFalse(DiversionPaths.isReadableInside(work, new File(work, "tosibling/file.txt"), "tosibling/file.txt"));
+        assertFalse(DiversionPaths.isReadableInside(work, new File(work, "toself/real/file.txt"), "toself/real/file.txt"));
+        assertFalse(DiversionPaths.isReadableInside(work, new File(work, "../escape"), "../escape"));
+    }
 }

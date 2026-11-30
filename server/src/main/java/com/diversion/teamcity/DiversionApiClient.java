@@ -220,6 +220,9 @@ final class DiversionApiClient implements DiversionApi {
                 if (status / 100 == 3 && location != null && redirects < MAX_REDIRECTS) {
                     // The file is in storage: the token must not go to that host.
                     URL target = new URL(connection.getURL(), location);
+                    if (!"https".equals(target.getProtocol()) && !"http".equals(target.getProtocol())) {
+                        throw new VcsException("The Diversion API sent " + filePath + " to a link that is not HTTP.");
+                    }
                     connection.disconnect();
                     connection = openWithoutToken(target);
                     continue;

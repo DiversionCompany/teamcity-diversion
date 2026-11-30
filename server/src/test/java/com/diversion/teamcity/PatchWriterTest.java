@@ -132,6 +132,20 @@ public class PatchWriterTest {
         assertTrue(builder.calls.isEmpty());
     }
 
+    @Test
+    public void editsDoNotReadThroughALinkToTheDiversionFolder() throws Exception {
+        assumeSymlinks();
+        File dir = temp.newFolder("download");
+        write(new File(dir, ".diversion/credentials"));
+        Files.createSymbolicLink(new File(dir, "linkdir").toPath(), new File(dir, ".diversion").toPath());
+
+        RecordingPatchBuilder builder = new RecordingPatchBuilder();
+        new PatchWriter(builder, CheckoutRules.DEFAULT, dir)
+                .writeEdits(ChangeMapper.edits(Collections.singletonList(added("linkdir/credentials"))));
+
+        assertTrue(builder.calls.isEmpty());
+    }
+
     static void assumeSymlinks() {
         Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
     }

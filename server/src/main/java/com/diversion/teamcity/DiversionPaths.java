@@ -5,9 +5,9 @@ import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -57,28 +57,29 @@ final class DiversionPaths {
     }
 
     /**
-     * False when reading the file would leave the dir: the file is a symbolic link, or a folder on
-     * its path is one. A symbolic link can point anywhere on the server, for example at dv's
-     * credentials, and a patch would send that file to agents. A missing file returns true, so
-     * callers report it.
+     * False when the file or a folder on its path inside the dir is a symbolic link, or the file is
+     * outside the dir. A link can point anywhere on the server, for example at dv's credentials or
+     * at a ".diversion" folder, and a patch would send that file to agents. A missing file returns
+     * true, so callers report it.
      */
     static boolean isReadableInside(@NotNull File dir, @NotNull File file, @NotNull String path) {
-        if (Files.isSymbolicLink(file.toPath())) {
-            LOG.warn("Diversion: skipping symbolic link " + path);
+        Path root = dir.toPath().toAbsolutePath().normalize();
+        Path target = file.toPath().toAbsolutePath().normalize();
+        if (!target.startsWith(root) || target.equals(root)) {
+            LOG.warn("Diversion: skipping " + path + ", which is outside " + dir);
             return false;
         }
-        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            return true;
-        }
-        try {
-            if (file.toPath().toRealPath().startsWith(dir.toPath().toRealPath())) {
+        Path current = root;
+        for (Path segment : root.relativize(target)) {
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                LOG.warn("Diversion: skipping " + path + ": " + root.relativize(current) + " is a symbolic link");
+                return false;
+            }
+            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
                 return true;
             }
-        } catch (IOException e) {
-            LOG.warn("Diversion: cannot resolve " + path + ": " + e.getMessage());
-            return false;
         }
-        LOG.warn("Diversion: skipping " + path + ", which is outside " + dir);
-        return false;
+        return true;
     }
 }
