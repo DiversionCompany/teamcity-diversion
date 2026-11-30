@@ -52,6 +52,34 @@ public class DiversionPathsTest {
     }
 
     @Test
+    public void windowsSpellingsOfTheDiversionFolderAreUnsafe() {
+        assertFalse(DiversionPaths.isSafeRelativePath("DIVERS~1./config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("a/divers~2 . /config"));
+        assertFalse(DiversionPaths.isSafeRelativePath(".diversion::$INDEX_ALLOCATION/config"));
+        assertFalse(DiversionPaths.isSafeRelativePath("a/.DIVERSION:stream"));
+        assertTrue(DiversionPaths.isSafeRelativePath("a/diversion-notes.txt"));
+    }
+
+    @Test
+    public void anIoErrorFailsThePatchInsteadOfDroppingTheFile() throws Exception {
+        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
+        Assume.assumeFalse("root".equals(System.getProperty("user.name")));
+        File work = temp.newFolder("work");
+        File locked = new File(work, "locked");
+        assertTrue(locked.mkdirs());
+        Files.write(new File(locked, "file.txt").toPath(), new byte[]{1});
+        assertTrue(locked.setExecutable(false, false));
+        try {
+            DiversionPaths.isReadableInside(work, new File(locked, "file.txt"), "locked/file.txt");
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Could not read"));
+        } finally {
+            assertTrue(locked.setExecutable(true, false));
+        }
+    }
+
+    @Test
     public void commitNumberParsesOnlyCommitIds() throws Exception {
         assertEquals(7L, DiversionPaths.commitNumber("dv.commit.7"));
         assertEquals(12345678901L, DiversionPaths.commitNumber("dv.commit.12345678901"));

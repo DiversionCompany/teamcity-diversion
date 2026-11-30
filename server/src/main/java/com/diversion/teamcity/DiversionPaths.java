@@ -50,8 +50,10 @@ final class DiversionPaths {
      * 8.3 short name, so ".DIVERSION." and "DIVERS~1" can both name the ".diversion" folder.
      */
     private static boolean isDiversionFolder(@NotNull String segment) {
-        String name = segment.replaceAll("[. ]+$", "");
-        return name.equalsIgnoreCase(DIVERSION_FOLDER) || SHORT_DIVERSION_NAME.matcher(segment).matches();
+        // An NTFS stream name such as ".diversion::$INDEX_ALLOCATION" opens the folder itself.
+        int colon = segment.indexOf(':');
+        String name = (colon < 0 ? segment : segment.substring(0, colon)).replaceAll("[. ]+$", "");
+        return name.equalsIgnoreCase(DIVERSION_FOLDER) || SHORT_DIVERSION_NAME.matcher(name).matches();
     }
 
     /** The number of a commit ID: 7 for "dv.commit.7". */
@@ -73,7 +75,8 @@ final class DiversionPaths {
      * at a ".diversion" folder, and a patch would send that file to agents. A missing file returns
      * true, so callers report it.
      */
-    static boolean isReadableInside(@NotNull File dir, @NotNull File file, @NotNull String path) {
+    static boolean isReadableInside(@NotNull File dir, @NotNull File file, @NotNull String path)
+            throws VcsException {
         Path root;
         Path target;
         try {
@@ -102,12 +105,12 @@ final class DiversionPaths {
         return true;
     }
 
-    private static boolean isLink(@NotNull Path path) {
+    /** An I/O error fails the patch: skipping the path would drop a real file without a word. */
+    private static boolean isLink(@NotNull Path path) throws VcsException {
         try {
             return FileLinks.isLink(path);
         } catch (IOException e) {
-            // Unreadable: treat it as a link, so nothing is read through it.
-            return true;
+            throw new VcsException("Could not read " + path + " to build the patch: " + e.getMessage(), e);
         }
     }
 }

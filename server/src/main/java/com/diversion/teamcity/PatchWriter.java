@@ -77,7 +77,7 @@ final class PatchWriter {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 // The walk does not follow links, so a link shows here as a file that is not regular.
-                if (!attrs.isRegularFile()) {
+                if (!FileLinks.isReadableFile(attrs)) {
                     LOG.warn("Diversion: skipping " + relative(root, file) + ", which is not a regular file");
                     return FileVisitResult.CONTINUE;
                 }
@@ -154,7 +154,7 @@ final class PatchWriter {
                 throw new VcsException("The file " + edit.path + " is missing from the downloaded commit in " + dir
                         + ". Try the build again.");
             }
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            if (!FileLinks.isReadableFile(Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS))) {
                 LOG.warn("Diversion: skipping " + edit.path + ", which is not a regular file");
                 return;
             }
