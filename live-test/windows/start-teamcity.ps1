@@ -90,7 +90,7 @@ $token = Wait-Until -What 'TeamCity server REST API' -TimeoutSec 300 -IntervalSe
         }
         Invoke-WebRequest -Uri "$TcUrl/showAgreement.html" -Method Post -WebSession $session `
             -Headers ($auth + @{ 'X-TC-CSRF-Token' = $csrf }) -Body @{ accept = 'true'; Continue = 'Continue' } `
-            -MaximumRedirection 0 -SkipHttpErrorCheck -UseBasicParsing | Out-Null
+            -MaximumRedirection 0 -SkipHttpErrorCheck -UseBasicParsing -ErrorAction SilentlyContinue | Out-Null
         Write-Host 'Accepted the TeamCity license agreement'
     }
 }
@@ -105,7 +105,8 @@ $plugin = (Invoke-Tc -Path '/app/rest/server/plugins').plugin | Where-Object { $
 if (-not $plugin) { throw "The server did not load the plugin 'diversion'" }
 Write-Output "Server loaded the plugin: $($plugin.displayName) $($plugin.version)"
 
-# A VCS root of type 'diversion' can only be made when the plugin registered its VCS support.
+# A VCS root of type 'diversion' can only be made when the plugin registered its VCS support:
+# REST refuses an unknown type with UnknownVcsException.
 $checkProject = @{ id = 'Phase1Check'; name = 'Phase1Check'; parentProject = @{ locator = 'id:_Root' } }
 Invoke-Tc -Method POST -Path '/app/rest/projects' -Body $checkProject | Out-Null
 $root = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{
@@ -114,13 +115,6 @@ $root = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{
     properties = @{ property = @(@{ name = 'repositoryId'; value = 'dv.repo.00000000-0000-0000-0000-000000000000' }) }
 }
 if ($root.vcsName -ne 'diversion') { throw "The server did not make a VCS root of type 'diversion'" }
-# TEMP diagnostic: does REST refuse an unknown VCS type?
-try {
-    $bad = Invoke-Tc -Method POST -Path '/app/rest/vcs-roots' -Body @{ id = 'Phase1Check_Bad'; name = 'Phase1Check_Bad'; vcsName = 'nosuchvcs'; project = @{ id = 'Phase1Check' }; properties = @{ property = @(@{ name = 'x'; value = 'y' }) } }
-    Write-Output "DIAG: REST accepted an unknown VCS type: $($bad.vcsName)"
-} catch {
-    Write-Output "DIAG: REST refused an unknown VCS type: $_"
-}
 Invoke-Tc -Method DELETE -Path '/app/rest/projects/id:Phase1Check' | Out-Null
 Write-Output "Server has the 'diversion' VCS support"
 
