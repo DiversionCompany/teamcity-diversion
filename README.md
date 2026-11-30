@@ -34,12 +34,15 @@ TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
 
 For a self-hosted Diversion deployment, set both **API URL** and **Server address** in the VCS root. Set **Diversion executable** when `dv` is not on the `PATH` of the server or the agents.
 
+When the TeamCity server reaches the internet through a proxy, add `-Dhttps.proxyHost=<host> -Dhttps.proxyPort=<port>` to `TEAMCITY_SERVER_OPTS`. The plugin's API calls use these Java proxy settings; `dv` does not read them.
+
 ### Upgrading from an earlier version of this plugin
 
-- Add an API token to each Diversion VCS root. Until then, change detection fails with "The VCS root has no Diversion API token".
-- The **Working Directory** setting is gone. TeamCity keeps the old value in the root and the plugin ignores it. You can delete the dedicated clone on the server.
+- **API token:** each Diversion VCS root now needs one. Until you add it, change detection fails with "The VCS root has no Diversion API token".
+- **Diversion executable:** it now applies on the agents too. If it holds a path that exists only on the server, agent-side checkout fails: set it back to `dv`, or to a path that is the same on the server and the agents.
+- **Working Directory:** the setting is gone, and the plugin ignores the old value. On the server, run `dv unregister` in the old clone, then delete it.
+- **Agent checkout dirs:** earlier versions ran `dv clone` in them. The first build after the upgrade finds that workspace, runs `dv unregister -f` in it, empties the dir and downloads again with `--repair`.
 - `dv login` on the server and the agents is no longer needed: the plugin signs `dv` in with the token.
-- **Diversion executable** now applies on the agents too. If it holds a path that exists only on the server, set it back to `dv`, or to a path that is the same on the server and the agents.
 
 ## VCS root settings
 
@@ -60,7 +63,8 @@ For a self-hosted Diversion deployment, set both **API URL** and **Server addres
 - The branch head comes from the API's branch list.
 - New commits come from the history of the newest commit, read page by page until the last commit TeamCity knows. Commit numbers grow in the order commits reach Diversion, so no commit is missed, also after a branch reset.
 - Each commit's files come from the API's compare of the commit with its first parent, like `dv show --name-status`. A rename is a removal plus an addition. Folders are left out of the list.
-- One check lists at most 1,000 new commits. With more, TeamCity lists the newest 1,000 and the server log says so.
+- One check lists at most 1,000 new commits, and stops after the commit that reaches 200,000 changed paths. Older commits are then left out, and the server log says so.
+- When the token's user cannot read some files, TeamCity does not list them, and the server log says so.
 - An API error, such as 429 (too many requests), fails the check, and TeamCity tries again at the next check.
 
 ### Agent-side checkout
@@ -68,24 +72,26 @@ For a self-hosted Diversion deployment, set both **API URL** and **Server addres
 1. `dv authenticate <token>` (with `--server` for a self-hosted deployment). The account it signs in is passed to the next command in `DIVERSION_ACCOUNT_ID`.
 2. `dv download --dir <checkout dir> --repo <repo> --ref <commit> -- <paths>`.
 
-- The paths come from the checkout rules: `+:Source` downloads `Source`. Rules with wildcards or exclude rules download the whole repository. Rules with `=>` are not supported agent-side; use server-side checkout for them.
+- The paths come from the checkout rules: `+:Source` downloads `Source`. Exclude rules are ignored, so dv downloads the excluded files too. Rules with wildcards download the whole repository. Rules with `=>` are not supported agent-side; use server-side checkout for them.
 - A later build downloads only the changes since the last download into the same dir. It also deletes files that the commit no longer has, if dv wrote them. Files that the build made stay.
-- A clean checkout deletes the checkout dir first, then runs `dv download --repair`.
+- A clean checkout deletes the contents of the checkout dir first, then runs `dv download --repair`. Links and junctions in the dir are deleted as entries; what they point to stays.
 - With TedFS on, the agent writes TedFS stubs, as `dv download` does by default.
 
 ### Server-side checkout
 
-- The server runs the same two commands, with `--full-files`, into a cache dir per VCS root and checkout rules, under TeamCity's caches dir (`<TeamCity data dir>/system/caches/diversion`).
+- The server runs the same two commands, with `--full-files`, into a cache dir per VCS root and checkout rules, under TeamCity's caches dir (`<TeamCity data dir>/system/caches/diversion`). A rule with `=>` downloads its repository side, and the patch puts the files at the rule's target path.
 - A full patch holds every file of that dir. An incremental patch holds what the API's compare of the agent's commit with the new commit names.
 - The cache dir holds a full copy of the downloaded paths. For a very large repository, use agent-side checkout.
+- A cache dir that no checkout used for 14 days is deleted, for example after its VCS root was deleted or its checkout rules changed. The check runs at the end of each server-side checkout, and never deletes a dir that a checkout is using.
 
 ## Security
 
 - **Webhook URL:** it needs no TeamCity sign-in, because Diversion cannot sign in. TeamCity reads a request's body (at most 1 MB) only when the request has the signature headers and a timestamp at most 5 minutes from the TeamCity clock. It parses the body only after the signature matches the webhook secret of a VCS root. A request that fails one of these checks gets a 401. An event checks only the VCS roots whose secret signed it and whose repository and branch it names.
-- **Repeated requests:** TeamCity remembers the last 1,000 delivery IDs in memory, so a delivery that Diversion sends again makes no second check. After a restart, a captured request can make one more check for changes while it is less than 5 minutes old. A check for changes builds nothing that polling would not build.
+- **Repeated requests:** a request sent again makes one more check for changes, while it is less than 5 minutes old. A check builds nothing that polling would not build.
+- **Who can edit the VCS root:** a user who can edit it can change the API URL, so TeamCity sends the token there, and the Diversion executable, so the server and the agents run that program. Give edit rights on projects with Diversion VCS roots only to trusted users.
 - **Sign-in on the agent and the server:** `dv authenticate` signs the OS user in, and the sign-in stays. Every later job of that OS user can run `dv` as the token's user. Run builds of different trust levels on agents with different OS users.
 - **Token on the command line:** `dv authenticate` takes the token only as an argument. It is hidden in the build log, the server log and error messages, but other OS users on the same machine can see it in the process list while the command runs.
-- **Patches:** server-side patches never hold symbolic links, files reached through a symbolic link, or `.diversion` folders.
+- **Patches:** server-side patches never hold symbolic links or junctions, files reached through them, or `.diversion` folders.
 
 ## Limits of this version
 
