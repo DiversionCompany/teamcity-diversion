@@ -82,6 +82,12 @@ public class DvCliTest {
     }
 
     @Test
+    public void aWildcardExcludeKeepsTheIncludePatterns() throws Exception {
+        assertEquals(Arrays.asList("Source", "Source/..."),
+                DvCli.downloadPatterns(new CheckoutRules("+:Source\n-:**/*.tmp")));
+    }
+
+    @Test
     public void rulesThatMoveFilesAreRejected() {
         try {
             DvCli.downloadPatterns(new CheckoutRules("+:Source=>src"));

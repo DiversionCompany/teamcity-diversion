@@ -117,7 +117,8 @@ public final class DvCli {
     @NotNull
     public static List<String> sourcePatterns(@NotNull CheckoutRules rules) {
         List<String> patterns = new ArrayList<>();
-        boolean wholeRepo = rules.containsWildcards();
+        // Only include rules count: rules.containsWildcards() is also true for a wildcard exclude.
+        boolean wholeRepo = false;
         for (IncludeRule rule : rules.getIncludeRules()) {
             String from = normalize(rule.getFrom());
             if (from.isEmpty() || !isPlainPath(from)) {
