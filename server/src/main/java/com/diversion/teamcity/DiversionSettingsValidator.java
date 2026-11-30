@@ -37,7 +37,7 @@ final class DiversionSettingsValidator {
         if (token == null) {
             errors.add(new InvalidProperty(DiversionSettings.API_TOKEN,
                     "API token is required. Create one in Diversion (dvk_...)."));
-        } else if (!isHeaderSafe(token)) {
+        } else if (!DiversionSettings.isHeaderSafe(token)) {
             errors.add(new InvalidProperty(DiversionSettings.API_TOKEN,
                     "The API token holds a space or a character that is not allowed. Copy the token again."));
         }
@@ -65,16 +65,6 @@ final class DiversionSettingsValidator {
                     "The webhook secret must be the whsec_... value that Diversion shows for the webhook"));
         }
         return errors;
-    }
-
-    private static boolean isHeaderSafe(@NotNull String token) {
-        for (int i = 0; i < token.length(); i++) {
-            char c = token.charAt(i);
-            if (c <= ' ' || c > '~') {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean isHttpUrl(@Nullable String value) {

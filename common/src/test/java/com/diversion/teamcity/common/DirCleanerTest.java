@@ -1,4 +1,4 @@
-package com.diversion.teamcity.agent;
+package com.diversion.teamcity.common;
 
 import org.junit.Assume;
 import org.junit.Rule;
@@ -70,6 +70,22 @@ public class DirCleanerTest {
         assertFalse(junction.exists());
         assertEquals(FileVisitResult.CONTINUE, visitor.preVisitDirectory(root.toPath(), junctionAttributes()));
         assertTrue(root.exists());
+    }
+
+    @Test
+    public void deleteRemovesTheDirButNotWhatItsLinksPointTo() throws Exception {
+        assumeSymlinks();
+        File outside = temp.newFolder("outside");
+        File keep = new File(outside, "keep.txt");
+        Files.write(keep.toPath(), new byte[]{1});
+        File dir = temp.newFolder("cache");
+        Files.write(new File(dir, "a.txt").toPath(), new byte[]{1});
+        Files.createSymbolicLink(new File(dir, "link").toPath(), outside.toPath());
+
+        DirCleaner.delete(dir.toPath());
+
+        assertFalse(dir.exists());
+        assertTrue(keep.exists());
     }
 
     @Test

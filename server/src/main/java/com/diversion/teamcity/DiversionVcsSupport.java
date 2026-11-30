@@ -60,15 +60,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
     @NotNull
     @Override
     public String getCurrentVersion(@NotNull VcsRoot root) throws VcsException {
-        return api(root).branchHead(DiversionCollectChangesPolicy.repoId(root), branchName(root));
-    }
-
-    @NotNull
-    public List<ModificationData> collectChanges(@NotNull VcsRoot root,
-                                                 @NotNull String fromVersion,
-                                                 @NotNull String currentVersion,
-                                                 @NotNull CheckoutRules checkoutRules) throws VcsException {
-        return getCollectChangesPolicy().collectChanges(root, fromVersion, currentVersion, true);
+        return api(root).branchHead(DiversionSettings.repoId(root), branchName(root));
     }
 
     /**
@@ -93,7 +85,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
                 return;
             }
             List<ApiChange> changes = new ArrayList<>();
-            boolean restricted = api(root).compare(DiversionCollectChangesPolicy.repoId(root), fromVersion, toVersion,
+            boolean restricted = api(root).compare(DiversionSettings.repoId(root), fromVersion, toVersion,
                     change -> changes.add(change));
             if (restricted) {
                 LOG.warn("The token's user cannot read some files that changed from " + fromVersion + " to "
@@ -135,7 +127,7 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
             public String label(@NotNull String label, @NotNull String version, @NotNull VcsRoot root,
                                 @NotNull CheckoutRules checkoutRules) throws VcsException {
                 String sanitizedLabel = label.trim().replace(' ', '_').replace('\t', '_').replace('\n', '_');
-                api(root).createTag(DiversionCollectChangesPolicy.repoId(root), sanitizedLabel, version);
+                api(root).createTag(DiversionSettings.repoId(root), sanitizedLabel, version);
                 return sanitizedLabel;
             }
         };
@@ -203,7 +195,6 @@ public class DiversionVcsSupport extends ServerVcsSupport implements BuildPatchB
 
     @NotNull
     private static String branchName(@NotNull VcsRoot root) {
-        String branch = DiversionSettings.trimToNull(root.getProperty(DiversionSettings.BRANCH_NAME));
-        return branch == null ? DiversionSettings.DEFAULT_BRANCH_NAME : branch;
+        return DiversionSettings.branchName(root.getProperty(DiversionSettings.BRANCH_NAME));
     }
 }

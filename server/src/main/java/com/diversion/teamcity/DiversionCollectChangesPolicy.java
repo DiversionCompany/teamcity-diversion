@@ -25,6 +25,23 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
     static final int MAX_COMMITS = 1000;
     /** The change list of a larger commit is cut. Patches do not use these lists. */
     static final int MAX_CHANGES_PER_COMMIT = 100_000;
+    /** One check stops listing older commits after the commit that reaches this many changes. */
+    static final int MAX_CHANGES = 200_000;
+
+    /** How much one check may list. Tests use small limits. */
+    static final class Limits {
+        final int commits;
+        final int changesPerCommit;
+        final int changes;
+
+        Limits(int commits, int changesPerCommit, int changes) {
+            this.commits = commits;
+            this.changesPerCommit = changesPerCommit;
+            this.changes = changes;
+        }
+    }
+
+    static final Limits LIMITS = new Limits(MAX_COMMITS, MAX_CHANGES_PER_COMMIT, MAX_CHANGES);
 
     private final DiversionVcsSupport myVcs;
 
@@ -41,7 +58,7 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
                                                  @NotNull CheckoutRules checkoutRules) throws VcsException {
         String fromVersion = fromState.getBranchRevisions().values().iterator().next();
         String toVersion = toState.getBranchRevisions().values().iterator().next();
-        return collectChanges(toRoot, fromVersion, toVersion, false);
+        return collectChanges(myVcs.api(toRoot), toRoot, fromVersion, toVersion, LIMITS);
     }
 
     @NotNull
@@ -55,44 +72,45 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
 
     /**
      * The commits in the history of toVersion that come after fromVersion, oldest first, each with
-     * its changes against its first parent.
-     *
-     * @param requireAllCommits throw when more than {@link #MAX_COMMITS} commits are new, instead
-     *                          of listing only the newest ones
+     * its changes against its first parent. When a limit is reached, older commits are left out
+     * and the server log says so: polling must not fail here, because it would retry the same
+     * range on every check and never recover. Patches do not use these lists.
      */
-    @NotNull
-    List<ModificationData> collectChanges(@NotNull VcsRoot root, @NotNull String fromVersion,
-                                          @NotNull String toVersion, boolean requireAllCommits) throws VcsException {
-        return collectChanges(myVcs.api(root), root, fromVersion, toVersion, requireAllCommits);
-    }
-
     @NotNull
     static List<ModificationData> collectChanges(@NotNull DiversionApi api, @NotNull VcsRoot root,
                                                  @NotNull String fromVersion, @NotNull String toVersion,
-                                                 boolean requireAllCommits) throws VcsException {
+                                                 @NotNull Limits limits) throws VcsException {
         long from = DiversionPaths.commitNumber(fromVersion);
         long to = DiversionPaths.commitNumber(toVersion);
         if (from >= to) {
             return Collections.emptyList();
         }
-        String repoId = repoId(root);
-        List<ApiCommit> newest = newCommits(api, repoId, from, toVersion, requireAllCommits);
+        String repoId = DiversionSettings.repoId(root);
+        List<ApiCommit> newest = newCommits(api, repoId, from, toVersion, limits.commits);
         List<ModificationData> modifications = new ArrayList<>();
-        for (int i = newest.size() - 1; i >= 0; i--) {
-            modifications.add(modification(api, repoId, root, newest.get(i)));
+        int changes = 0;
+        for (ApiCommit commit : newest) {
+            if (changes >= limits.changes) {
+                LOG.warn("The commits up to " + toVersion + " change more than " + limits.changes + " paths. Only the"
+                        + " newest " + modifications.size() + " of " + newest.size() + " new commits are listed.");
+                break;
+            }
+            ModificationData modification = modification(api, repoId, root, commit, limits.changesPerCommit);
+            changes += modification.getChanges().size();
+            modifications.add(modification);
         }
+        Collections.reverse(modifications);
         return modifications;
     }
 
     /**
-     * Pages through the history of toVersion until a commit numbered fromVersion or lower. Commit
-     * numbers grow in the order commits reach Diversion, and the list is highest first, so no new
-     * commit is missed, also when fromVersion is not in this history (the branch was reset).
+     * Pages through the history of toVersion until a commit numbered fromVersion or lower, highest
+     * first. Commit numbers grow in the order commits reach Diversion, so no new commit is missed,
+     * also when fromVersion is not in this history (the branch was reset).
      */
     @NotNull
     private static List<ApiCommit> newCommits(@NotNull DiversionApi api, @NotNull String repoId, long from,
-                                              @NotNull String toVersion, boolean requireAllCommits)
-            throws VcsException {
+                                              @NotNull String toVersion, int maxCommits) throws VcsException {
         List<ApiCommit> commits = new ArrayList<>();
         for (int skip = 0; ; skip += PAGE_SIZE) {
             List<ApiCommit> page = api.commits(repoId, toVersion, skip, PAGE_SIZE);
@@ -100,14 +118,9 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
                 if (commit.number <= from) {
                     return commits;
                 }
-                if (commits.size() == MAX_COMMITS) {
-                    String gap = "More than " + MAX_COMMITS + " commits came after dv.commit." + from + " up to "
-                            + toVersion;
-                    if (requireAllCommits) {
-                        throw new VcsException(gap + ", so the list of changes would be incomplete.");
-                    }
-                    // Polling must not fail here: it would retry the same range on every check and never recover.
-                    LOG.warn(gap + ". Only the newest " + MAX_COMMITS + " are listed.");
+                if (commits.size() == maxCommits) {
+                    LOG.warn("More than " + maxCommits + " commits came after dv.commit." + from + " up to " + toVersion
+                            + ". Only the newest " + maxCommits + " are listed.");
                     return commits;
                 }
                 commits.add(commit);
@@ -121,31 +134,26 @@ public class DiversionCollectChangesPolicy implements CollectChangesBetweenRepos
 
     @NotNull
     private static ModificationData modification(@NotNull DiversionApi api, @NotNull String repoId,
-                                                 @NotNull VcsRoot root, @NotNull ApiCommit commit)
-            throws VcsException {
+                                                 @NotNull VcsRoot root, @NotNull ApiCommit commit,
+                                                 int maxChanges) throws VcsException {
         String parent = commit.firstParent();
         List<ApiChange> items = new ArrayList<>();
         // An API error must reach TeamCity, which tries again: a commit stored without its files is stored for good.
-        api.compare(repoId, parent, commit.id, change -> {
-            items.add(change);
-            if (items.size() < MAX_CHANGES_PER_COMMIT) {
+        boolean restricted = api.compare(repoId, parent, commit.id, change -> {
+            if (items.size() < maxChanges) {
+                items.add(change);
                 return true;
             }
-            LOG.warn("Commit " + commit.id + " changes more than " + MAX_CHANGES_PER_COMMIT
-                    + " paths. TeamCity lists only the first " + MAX_CHANGES_PER_COMMIT + ".");
+            LOG.warn("Commit " + commit.id + " changes more than " + maxChanges + " paths. TeamCity lists only the"
+                    + " first " + maxChanges + ".");
             return false;
         });
+        if (restricted) {
+            LOG.warn("The token's user cannot read some files of commit " + commit.id
+                    + ", so TeamCity does not list them.");
+        }
         List<VcsChange> changes = ChangeMapper.vcsChanges(items, commit.id, parent);
         return new ModificationData(commit.date, changes, commit.message, commit.author, root, commit.id, commit.id);
-    }
-
-    @NotNull
-    static String repoId(@NotNull VcsRoot root) throws VcsException {
-        String repoId = DiversionSettings.trimToNull(root.getProperty(DiversionSettings.REPOSITORY_ID));
-        if (repoId == null) {
-            throw new VcsException("The VCS root has no repository ID.");
-        }
-        return repoId;
     }
 
     @NotNull

@@ -16,6 +16,7 @@ import static com.diversion.teamcity.FakeApi.added;
 import static com.diversion.teamcity.FakeApi.deleted;
 import static com.diversion.teamcity.FakeApi.modified;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -28,7 +29,7 @@ public class DiversionCollectChangesPolicyTest {
                 .compare("dv.commit.7", "dv.commit.21", deleted("Source/Old.h"))
                 .compare("dv.commit.21", "dv.commit.30", modified("Source/Main.cpp"));
 
-        List<ModificationData> mods = collect(api, "dv.commit.7", "dv.commit.30", false);
+        List<ModificationData> mods = collect(api, "dv.commit.7", "dv.commit.30");
 
         assertEquals(2, mods.size());
         assertEquals("dv.commit.21", mods.get(0).getVersion());
@@ -54,7 +55,7 @@ public class DiversionCollectChangesPolicyTest {
             api.compare("dv.commit." + numbers[i + 1], "dv.commit." + numbers[i], added("f" + numbers[i]));
         }
 
-        List<ModificationData> mods = collect(api, "dv.commit.100", "dv.commit.300", false);
+        List<ModificationData> mods = collect(api, "dv.commit.100", "dv.commit.300");
 
         assertEquals(200, mods.size());
         assertEquals("dv.commit.101", mods.get(0).getVersion());
@@ -70,7 +71,7 @@ public class DiversionCollectChangesPolicyTest {
                 .compare("dv.commit.10", "dv.commit.50", added("a"))
                 .compare("dv.commit.50", "dv.commit.60", added("b"));
 
-        List<ModificationData> mods = collect(api, "dv.commit.40", "dv.commit.60", true);
+        List<ModificationData> mods = collect(api, "dv.commit.40", "dv.commit.60");
 
         assertEquals(Arrays.asList("dv.commit.50", "dv.commit.60"),
                 Arrays.asList(mods.get(0).getVersion(), mods.get(1).getVersion()));
@@ -80,7 +81,7 @@ public class DiversionCollectChangesPolicyTest {
     public void theFirstCommitIsComparedWithTheEmptyTree() throws Exception {
         FakeApi api = new FakeApi().history(1).compare(null, "dv.commit.1", added("README.md"));
 
-        List<ModificationData> mods = collect(api, "dv.commit.0", "dv.commit.1", true);
+        List<ModificationData> mods = collect(api, "dv.commit.0", "dv.commit.1");
 
         ChangeMapperTest.assertChange(mods.get(0).getChanges().get(0), VcsChange.Type.ADDED, "README.md", null,
                 "dv.commit.1");
@@ -89,13 +90,13 @@ public class DiversionCollectChangesPolicyTest {
     @Test
     public void aCommitWithoutFileChangesHasAnEmptyChangeList() throws Exception {
         FakeApi api = new FakeApi().history(2, 1).compare("dv.commit.1", "dv.commit.2");
-        assertTrue(collect(api, "dv.commit.1", "dv.commit.2", true).get(0).getChanges().isEmpty());
+        assertTrue(collect(api, "dv.commit.1", "dv.commit.2").get(0).getChanges().isEmpty());
     }
 
     @Test
     public void nothingIsAskedWhenNoCommitIsNew() throws Exception {
         FakeApi api = new FakeApi();
-        assertTrue(collect(api, "dv.commit.5", "dv.commit.5", true).isEmpty());
+        assertTrue(collect(api, "dv.commit.5", "dv.commit.5").isEmpty());
         assertTrue(api.calls.isEmpty());
     }
 
@@ -103,20 +104,57 @@ public class DiversionCollectChangesPolicyTest {
     public void pollingListsTheNewestCommitsWhenTooManyAreNew() throws Exception {
         FakeApi api = manyCommits();
         // Polling retries the same range until it succeeds, so it must not fail here.
-        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.1500", false);
+        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.1500");
         assertEquals(DiversionCollectChangesPolicy.MAX_COMMITS, mods.size());
         assertEquals("dv.commit.1500", mods.get(mods.size() - 1).getVersion());
         assertEquals("dv.commit.501", mods.get(0).getVersion());
     }
 
     @Test
-    public void requireAllCommitsFailsWhenTooManyAreNew() throws Exception {
-        try {
-            collect(manyCommits(), "dv.commit.1", "dv.commit.1500", true);
-            fail("expected VcsException");
-        } catch (VcsException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("More than " + DiversionCollectChangesPolicy.MAX_COMMITS));
-        }
+    public void aCommitWithExactlyTheMostChangesIsListedWhole() throws Exception {
+        FakeApi api = new FakeApi().history(2, 1).compare("dv.commit.1", "dv.commit.2",
+                added("a"), added("b"), added("c"));
+
+        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.2",
+                new DiversionCollectChangesPolicy.Limits(10, 3, 100));
+
+        assertEquals(3, mods.get(0).getChanges().size());
+        assertFalse(api.stoppedEarly);
+    }
+
+    @Test
+    public void aLargerCommitIsCutAtTheMostChanges() throws Exception {
+        FakeApi api = new FakeApi().history(2, 1).compare("dv.commit.1", "dv.commit.2",
+                added("a"), added("b"), added("c"), added("d"));
+
+        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.2",
+                new DiversionCollectChangesPolicy.Limits(10, 3, 100));
+
+        assertEquals(3, mods.get(0).getChanges().size());
+        assertTrue(api.stoppedEarly);
+    }
+
+    @Test
+    public void oneCheckStopsListingOlderCommitsAfterTheChangeBudget() throws Exception {
+        FakeApi api = new FakeApi().history(4, 3, 2, 1)
+                .compare("dv.commit.3", "dv.commit.4", added("d1"), added("d2"))
+                .compare("dv.commit.2", "dv.commit.3", added("c1"), added("c2"))
+                .compare("dv.commit.1", "dv.commit.2", added("b1"));
+
+        // The budget of 3 is reached by commit 3, so commit 2 is left out and not compared.
+        List<ModificationData> mods = collect(api, "dv.commit.1", "dv.commit.4",
+                new DiversionCollectChangesPolicy.Limits(10, 10, 3));
+
+        assertEquals(Arrays.asList("dv.commit.3", "dv.commit.4"),
+                Arrays.asList(mods.get(0).getVersion(), mods.get(1).getVersion()));
+        assertFalse(api.calls.contains("compare dv.commit.1..dv.commit.2"));
+    }
+
+    @Test
+    public void restrictedFilesDoNotFailTheCheck() throws Exception {
+        FakeApi api = new FakeApi().history(2, 1).compare("dv.commit.1", "dv.commit.2", added("a"));
+        api.restricted = true;
+        assertEquals(1, collect(api, "dv.commit.1", "dv.commit.2").get(0).getChanges().size());
     }
 
     @Test
@@ -124,7 +162,7 @@ public class DiversionCollectChangesPolicyTest {
         // No compare is set up, so the fake answers 429 like a busy server.
         FakeApi api = new FakeApi().history(3, 2);
         try {
-            collect(api, "dv.commit.2", "dv.commit.3", false);
+            collect(api, "dv.commit.2", "dv.commit.3");
             fail("expected VcsException");
         } catch (VcsException e) {
             assertTrue(e.getMessage().contains("429"));
@@ -158,9 +196,13 @@ public class DiversionCollectChangesPolicyTest {
         return api;
     }
 
-    private static List<ModificationData> collect(FakeApi api, String from, String to, boolean requireAll)
-            throws VcsException {
-        return DiversionCollectChangesPolicy.collectChanges(api, root(), from, to, requireAll);
+    private static List<ModificationData> collect(FakeApi api, String from, String to) throws VcsException {
+        return collect(api, from, to, DiversionCollectChangesPolicy.LIMITS);
+    }
+
+    private static List<ModificationData> collect(FakeApi api, String from, String to,
+                                                  DiversionCollectChangesPolicy.Limits limits) throws VcsException {
+        return DiversionCollectChangesPolicy.collectChanges(api, root(), from, to, limits);
     }
 
     static VcsRootImpl root() {

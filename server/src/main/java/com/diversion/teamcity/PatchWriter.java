@@ -16,7 +16,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -90,21 +89,14 @@ final class PatchWriter {
         };
     }
 
-    /**
-     * Applies edits from a compare of the agent's commit to the target commit. The caller gives
-     * removals first, so a file that a rename swap adds back is not deleted after it is written.
-     */
+    /** Applies edits from a compare of the agent's commit to the target commit, in the order given. */
     void writeEdits(@NotNull List<ChangeMapper.Edit> edits) throws VcsException {
-        List<ChangeMapper.Edit> writes = new ArrayList<>();
         for (ChangeMapper.Edit edit : edits) {
             if (edit.kind == ChangeMapper.Kind.REMOVE) {
                 remove(edit);
             } else {
-                writes.add(edit);
+                write(edit);
             }
-        }
-        for (ChangeMapper.Edit edit : writes) {
-            write(edit);
         }
     }
 

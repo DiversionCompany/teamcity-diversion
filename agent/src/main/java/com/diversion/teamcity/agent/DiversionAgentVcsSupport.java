@@ -1,6 +1,7 @@
 package com.diversion.teamcity.agent;
 
 import com.diversion.teamcity.common.DiversionSettings;
+import com.diversion.teamcity.common.DirCleaner;
 import com.diversion.teamcity.common.DvCheckout;
 import com.diversion.teamcity.common.DvCli;
 import jetbrains.buildServer.agent.AgentRunningBuild;

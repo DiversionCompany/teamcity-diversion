@@ -116,8 +116,7 @@ public class DiversionWebhookController extends BaseController {
         @Nullable
         @Override
         public String branchName() {
-            String branch = DiversionSettings.trimToNull(instance.getProperty(DiversionSettings.BRANCH_NAME));
-            return branch == null ? DiversionSettings.DEFAULT_BRANCH_NAME : branch;
+            return DiversionSettings.branchName(instance.getProperty(DiversionSettings.BRANCH_NAME));
         }
 
         @NotNull

@@ -20,6 +20,8 @@ final class FakeApi implements DiversionApi {
     final List<String> calls = new ArrayList<>();
     String branchHead = "dv.commit.1";
     boolean restricted;
+    /** Set when a compare sink asked to stop before the last item. */
+    boolean stoppedEarly;
 
     /** Adds commits to the history; give them highest first. Each one's parent is the next. */
     FakeApi history(long... numbers) {
@@ -68,6 +70,7 @@ final class FakeApi implements DiversionApi {
         }
         for (ApiChange change : changes) {
             if (!sink.accept(change)) {
+                stoppedEarly = true;
                 break;
             }
         }

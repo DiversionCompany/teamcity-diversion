@@ -1,6 +1,5 @@
-package com.diversion.teamcity.agent;
+package com.diversion.teamcity.common;
 
-import com.diversion.teamcity.common.FileLinks;
 import jetbrains.buildServer.vcs.VcsException;
 import org.jetbrains.annotations.NotNull;
 
@@ -13,8 +12,8 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.DosFileAttributeView;
 
-/** Empties a checkout dir for a clean checkout, without ever deleting files outside it. */
-final class DirCleaner {
+/** Empties or deletes a dir, without ever deleting files outside it. */
+public final class DirCleaner {
 
     private DirCleaner() {
     }
@@ -24,7 +23,7 @@ final class DirCleaner {
      * points to stays. When the dir itself is a link, its target's contents are deleted and the
      * link stays, because the link is how the agent was set up.
      */
-    static void deleteContents(@NotNull Path dir) throws VcsException {
+    public static void deleteContents(@NotNull Path dir) throws VcsException {
         try {
             if (!Files.isDirectory(dir)) {
                 return;
@@ -32,8 +31,22 @@ final class DirCleaner {
             Path root = FileLinks.isLink(dir) ? dir.toRealPath() : dir;
             Files.walkFileTree(root, new DeleteVisitor(root));
         } catch (IOException e) {
-            throw new VcsException("Could not delete the checkout dir " + dir + " for a clean checkout. Another"
-                    + " process may hold a file in it open: " + e.getMessage(), e);
+            throw new VcsException("Could not delete the contents of " + dir + ". Another process may hold a file"
+                    + " in it open: " + e.getMessage(), e);
+        }
+    }
+
+    /** Deletes the dir and everything in it. A link is deleted as an entry. */
+    public static void delete(@NotNull Path dir) throws VcsException {
+        try {
+            if (FileLinks.isLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(dir);
+                return;
+            }
+            Files.walkFileTree(dir, new DeleteVisitor(dir));
+            deleteEntry(dir);
+        } catch (IOException e) {
+            throw new VcsException("Could not delete " + dir + ": " + e.getMessage(), e);
         }
     }
 
@@ -47,7 +60,7 @@ final class DirCleaner {
         @Override
         public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attrs) throws IOException {
             if (!folder.equals(root) && FileLinks.isLink(attrs)) {
-                delete(folder);
+                deleteEntry(folder);
                 return FileVisitResult.SKIP_SUBTREE;
             }
             return FileVisitResult.CONTINUE;
@@ -55,7 +68,7 @@ final class DirCleaner {
 
         @Override
         public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-            delete(file);
+            deleteEntry(file);
             return FileVisitResult.CONTINUE;
         }
 
@@ -70,14 +83,14 @@ final class DirCleaner {
                 throw e;
             }
             if (!folder.equals(root)) {
-                delete(folder);
+                deleteEntry(folder);
             }
             return FileVisitResult.CONTINUE;
         }
     }
 
     /** Windows refuses to delete a read-only file, and git clones in a build leave many. */
-    static void delete(@NotNull Path path) throws IOException {
+    static void deleteEntry(@NotNull Path path) throws IOException {
         DosFileAttributeView dos = Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         if (dos != null) {
             try {
