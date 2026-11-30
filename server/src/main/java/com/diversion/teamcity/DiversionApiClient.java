@@ -19,6 +19,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -48,15 +51,28 @@ final class DiversionApiClient implements DiversionApi {
 
     private final String apiUrl;
     private final String token;
+    private final HostResolver resolver;
+
+    /** Finds the addresses of a host name; tests replace it. */
+    interface HostResolver {
+        @NotNull
+        InetAddress[] resolve(@NotNull String host) throws UnknownHostException;
+    }
 
     /** @param apiUrl the API URL as the VCS root holds it; empty means Diversion cloud */
     DiversionApiClient(@Nullable String apiUrl, @NotNull String token) throws VcsException {
+        this(apiUrl, token, InetAddress::getAllByName);
+    }
+
+    DiversionApiClient(@Nullable String apiUrl, @NotNull String token, @NotNull HostResolver resolver)
+            throws VcsException {
         if (!DiversionSettings.isHeaderSafe(token)) {
             throw new VcsException("The Diversion API token holds a character that an HTTP header cannot hold."
                     + " Copy the token again into the VCS root settings.");
         }
         this.apiUrl = DiversionSettings.apiUrl(apiUrl);
         this.token = token;
+        this.resolver = resolver;
     }
 
     @NotNull
@@ -216,7 +232,11 @@ final class DiversionApiClient implements DiversionApi {
                     }
                     connection.disconnect();
                     // A grouped blob comes back to the API itself; storage must not get the token.
-                    connection = open(target, isSameOrigin(target), "GET", LONG_READ_TIMEOUT_MILLIS);
+                    boolean sameOrigin = isSameOrigin(target);
+                    if (!sameOrigin) {
+                        refuseInternalAddress(target, filePath);
+                    }
+                    connection = open(target, sameOrigin, "GET", LONG_READ_TIMEOUT_MILLIS);
                     continue;
                 }
                 checkStatus(connection, path.toString());
@@ -234,6 +254,33 @@ final class DiversionApiClient implements DiversionApi {
         } finally {
             connection.disconnect();
         }
+    }
+
+    /**
+     * A redirect to another host must not reach the TeamCity server's own network: the server
+     * would fetch an internal URL for whoever controls the answer.
+     */
+    private void refuseInternalAddress(@NotNull URL target, @NotNull String filePath) throws VcsException {
+        InetAddress[] addresses;
+        try {
+            addresses = resolver.resolve(target.getHost());
+        } catch (UnknownHostException e) {
+            throw new VcsException("The Diversion API sent " + filePath + " to the unknown host " + target.getHost() + ".");
+        }
+        for (InetAddress address : addresses) {
+            if (isInternal(address)) {
+                throw new VcsException("The Diversion API sent " + filePath + " to " + target.getHost()
+                        + ", which is an internal address (" + address.getHostAddress() + "). TeamCity does not follow it.");
+            }
+        }
+    }
+
+    static boolean isInternal(@NotNull InetAddress address) {
+        byte[] bytes = address.getAddress();
+        // fc00::/7, the IPv6 unique local addresses; Java has no check for them.
+        boolean uniqueLocal = address instanceof Inet6Address && (bytes[0] & 0xfe) == 0xfc;
+        return address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isAnyLocalAddress() || address.isMulticastAddress() || uniqueLocal;
     }
 
     /** Same scheme, host and port as the API URL. */

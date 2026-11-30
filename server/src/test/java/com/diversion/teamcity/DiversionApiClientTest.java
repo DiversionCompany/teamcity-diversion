@@ -10,6 +10,7 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -92,8 +93,10 @@ public class DiversionApiClientTest {
         }
     }
 
+    /** The test servers listen on 127.0.0.1, so the redirect check sees a public address instead. */
     private DiversionApiClient client() throws VcsException {
-        return new DiversionApiClient(url + "/", TOKEN);
+        return new DiversionApiClient(url + "/", TOKEN,
+                host -> new InetAddress[]{InetAddress.getByName("203.0.113.10")});
     }
 
     @Test
@@ -239,6 +242,53 @@ public class DiversionApiClientTest {
 
         assertArrayEquals(bytes("grouped"), client().fileContent("dv.repo.1", "dv.commit.3", "grouped.bin"));
         assertEquals("Bearer " + TOKEN, authorizationByPath.get(embedded));
+    }
+
+    @Test
+    public void aRedirectToAnotherHostOnAnInternalAddressIsRefused() throws Exception {
+        answers.put(BLOBS + "internal.txt", new Answer(204, "", storageUrl + "/storage/internal"));
+        answers.put("/storage/internal", new Answer(200, "secret", null));
+        try {
+            // The real resolver: the storage server is on 127.0.0.1.
+            new DiversionApiClient(url, TOKEN).fileContent("dv.repo.1", "dv.commit.3", "internal.txt");
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("internal address"));
+        }
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    public void aRedirectBackToTheApiIsFollowedAlsoOnAnInternalAddress() throws Exception {
+        String embedded = BLOBS + "grouped.bin?force_blob_embedding=true";
+        answers.put(BLOBS + "grouped.bin", new Answer(204, "", url.replace("/v0", "") + embedded));
+        answers.put(embedded, new Answer(200, "grouped", null));
+        assertArrayEquals(bytes("grouped"),
+                new DiversionApiClient(url, TOKEN).fileContent("dv.repo.1", "dv.commit.3", "grouped.bin"));
+    }
+
+    @Test
+    public void internalAddressesAreRecognized() throws Exception {
+        for (String address : new String[]{"127.0.0.1", "::1", "10.1.2.3", "172.16.0.1", "192.168.1.1",
+                "169.254.169.254", "fe80::1", "fd00::1", "fc00::1", "0.0.0.0", "::", "224.0.0.1", "ff02::1"}) {
+            assertTrue(address, DiversionApiClient.isInternal(InetAddress.getByName(address)));
+        }
+        for (String address : new String[]{"203.0.113.10", "8.8.8.8", "2001:4860:4860::8888", "172.32.0.1"}) {
+            assertFalse(address, DiversionApiClient.isInternal(InetAddress.getByName(address)));
+        }
+    }
+
+    @Test
+    public void aRedirectToAHostThatResolvesInternallyIsRefused() throws Exception {
+        answers.put(BLOBS + "meta.txt", new Answer(204, "", "http://metadata.example/latest"));
+        DiversionApiClient client = new DiversionApiClient(url, TOKEN,
+                host -> new InetAddress[]{InetAddress.getByName("203.0.113.10"), InetAddress.getByName("169.254.169.254")});
+        try {
+            client.fileContent("dv.repo.1", "dv.commit.3", "meta.txt");
+            fail("expected VcsException");
+        } catch (VcsException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("169.254.169.254"));
+        }
     }
 
     @Test
