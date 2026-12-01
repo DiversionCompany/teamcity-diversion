@@ -7,8 +7,7 @@ TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
 - **Checkout:** `dv download` writes the build's commit into the checkout dir, on the agent (agent-side checkout) or on the server (server-side checkout).
 
 > This is a fork of [midgen/teamcity-diversion](https://github.com/midgen/teamcity-diversion). It
-> works like the [Diversion plugin for Jenkins](https://github.com/DiversionCompany/jenkins-diversion):
-> same API token, same sign-in and download commands, same webhook signature check.
+> works like the Diversion plugin for Jenkins: same API token, same sign-in and download commands, same webhook signature check.
 
 ## Requirements
 
@@ -19,7 +18,7 @@ TeamCity VCS plugin for [Diversion](https://www.diversion.dev):
 
 ## Setup
 
-1. **Install:** upload `teamcity-diversion-vcs.zip` in Administration > Plugins, then restart TeamCity if it asks.
+1. **Install:** download `teamcity-diversion-vcs.zip` from the [latest release](https://github.com/DiversionCompany/teamcity-diversion/releases/latest), upload it in Administration > Plugins, then restart TeamCity if it asks.
 2. **API token:** in Diversion, create an API token (`dvk_...`).
 3. **VCS root:** create a VCS root of type "Diversion" and fill in:
    - **Repository ID:** `dv.repo.<uuid>`. Run `dv repo` in a clone to see it.
