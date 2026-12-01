@@ -418,15 +418,35 @@ try {
         try {
             $config = $modes[$mode]
             $id = Start-Build $config.BuildType
-            $seen = Wait-Until -What "dvt download of build $id" -TimeoutSec 300 -IntervalSec 1 -Condition {
-                if (@(Get-DownloadProcesses).Count -gt 0) { return 'download' }
-                if ((Get-Build $id).state -eq 'finished') { return 'finished' }
+            # Wait until the download runs: a dvt download process, or the agent's build log line.
+            $seen = $null
+            $dvtSeen = @{}
+            $lastCheck = [datetime]::MinValue
+            $deadline = (Get-Date).AddSeconds(300)
+            while (-not $seen -and (Get-Date) -lt $deadline) {
+                $dvt = @(Get-CimInstance Win32_Process -Filter "Name = 'dvt.exe'")
+                foreach ($p in $dvt) { $dvtSeen["$($p.ProcessId)"] = "pid $($p.ProcessId): $($p.CommandLine)" }
+                if (@($dvt | Where-Object { $_.CommandLine -match '\sdownload\s' }).Count -gt 0) { $seen = 'process'; break }
+                if (((Get-Date) - $lastCheck).TotalSeconds -ge 2) {
+                    $lastCheck = Get-Date
+                    try {
+                        if ("$(Invoke-Tc -Path "/httpAuth/downloadBuildLog.html?buildId=$id" -Accept 'text/plain')" -match 'Running: dvt download') {
+                            $seen = 'build log'; break
+                        }
+                        if ((Get-Build $id).state -eq 'finished') { $seen = 'finished'; break }
+                    } catch {
+                        Write-Host "Could not read build $id`: $_"
+                    }
+                }
+                Start-Sleep -Milliseconds 300
             }
-            if ($seen -eq 'finished') {
+            if ($seen -ne 'process' -and $seen -ne 'build log') {
                 Wait-Build $id | Out-Null
-                Add-Result $case $mode $false "build $id ended before a dvt download was seen; raise DV_TEST_LARGE_MB"
+                Add-Result $case $mode $false ("build $id ended before its dvt download was seen; raise DV_TEST_LARGE_MB." +
+                    " dvt processes seen: $(if ($dvtSeen.Count) { $dvtSeen.Values -join ' | ' } else { 'none' })")
                 continue
             }
+            Write-Output "Saw the download of build $id through its $seen"
             Start-Sleep -Seconds 1
             Write-Output "Before the stop: $(Format-Processes (Get-DownloadProcesses))"
             Invoke-Tc -Method POST -Path "/app/rest/builds/id:$id" -Body @{ comment = 'stop test'; readdIntoQueue = $false } | Out-Null
