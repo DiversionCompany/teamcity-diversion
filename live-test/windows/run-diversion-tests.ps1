@@ -36,6 +36,12 @@ New-Item -ItemType Directory -Force -Path $work, $buildLogs, $junctionTarget | O
 Set-Content -Path (Join-Path $junctionTarget 'keep.txt') -Value 'must survive the clean checkout'
 
 $results = [System.Collections.Generic.List[object]]::new()
+# Differences that an earlier case already reported, per mode. A later case fails only on new ones,
+# so one failure does not fail every case after it.
+$knownDiffs = @{}
+foreach ($mode in $modes.Keys) { $knownDiffs[$mode] = [System.Collections.Generic.HashSet[string]]::new() }
+# What dv recorded for the newest commit, to tell a commit problem from a checkout problem.
+$commitEvidence = @{ Text = '' }
 
 function Add-Result {
     param([string]$Case, [string]$Mode, [bool]$Ok, [string]$Detail)
@@ -118,6 +124,25 @@ function New-Commit {
     }
 }
 
+# Logs what dv recorded for $Commit and whether the working copy still has changes.
+function Save-CommitEvidence {
+    param([string]$Commit)
+    Push-Location $wc
+    try {
+        $show = Invoke-Dvt show $Commit '--name-status' '--color' 'never'
+        $status = Invoke-Dvt status '--nowait'
+    } catch {
+        $show = "dvt show failed: $_"
+        $status = ''
+    } finally {
+        Pop-Location
+    }
+    Write-Output "dvt show $Commit --name-status:`n$show"
+    Write-Output "dvt status after the commit:`n$status"
+    $changes = @($show -split "`r?`n" | Where-Object { $_ -match '^\s*[AMDRC]\d*\s' } | ForEach-Object { $_.Trim() -replace '\s+', ' ' })
+    $commitEvidence.Text = $changes -join ', '
+}
+
 # --- TeamCity -------------------------------------------------------------------------------
 
 function Get-Build {
@@ -186,11 +211,17 @@ function Test-Checkout {
         return
     }
     $diffs = Compare-Snapshot $Expected (Get-Snapshot $config.Dir)
-    if ($diffs.Count -gt 0) {
-        Add-Result $Case $Mode $false "build $($build.id): $($diffs.Count) differences: $(($diffs | Select-Object -First 5) -join '; ')"
+    $known = $knownDiffs[$Mode]
+    $new = @($diffs | Where-Object { -not $known.Contains($_) })
+    $old = @($diffs | Where-Object { $known.Contains($_) })
+    foreach ($d in $diffs) { [void]$known.Add($d) }
+    $oldNote = if ($old.Count -gt 0) { " (still there from an earlier case: $($old -join '; '))" } else { '' }
+    if ($new.Count -gt 0) {
+        Add-Result $Case $Mode $false ("build $($build.id) at $Commit`: $($new.Count) differences: $(($new | Select-Object -First 5) -join '; ')$oldNote." +
+            " Commit changes per dvt show: $($commitEvidence.Text)")
         return
     }
-    Add-Result $Case $Mode $true "build $($build.id) at $Commit, $($Expected.Count) files match"
+    Add-Result $Case $Mode $true "build $($build.id) at $Commit, $($Expected.Count - $old.Count) of $($Expected.Count) files match$oldNote"
 }
 
 # Makes a commit with $Change, then checks both checkout modes. A failure in $Change fails the case.
@@ -201,6 +232,7 @@ function Invoke-Case {
         & $Change
         $commit = New-Commit "Windows live test: $Case"
         $expected = Get-Snapshot $wc
+        Save-CommitEvidence $commit
     } catch {
         foreach ($mode in $modes.Keys) { Add-Result $Case $mode $false "commit failed: $_" }
         return
@@ -387,7 +419,7 @@ try {
             $config = $modes[$mode]
             $id = Start-Build $config.BuildType
             $seen = Wait-Until -What "dvt download of build $id" -TimeoutSec 300 -IntervalSec 1 -Condition {
-                if ((Get-DownloadProcesses).Count -gt 0) { return 'download' }
+                if (@(Get-DownloadProcesses).Count -gt 0) { return 'download' }
                 if ((Get-Build $id).state -eq 'finished') { return 'finished' }
             }
             if ($seen -eq 'finished') {
@@ -409,7 +441,7 @@ try {
             $left = @()
             $after = 0
             for ($wait = 0; $wait -lt 300; $wait += 2) {
-                $left = Get-DownloadProcesses
+                $left = @(Get-DownloadProcesses)
                 if ($left.Count -eq 0) { break }
                 if ($wait -eq 10) { Write-Output "10 s after the stop: $(Format-Processes $left)" }
                 Start-Sleep -Seconds 2
