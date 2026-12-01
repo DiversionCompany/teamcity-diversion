@@ -1,7 +1,6 @@
 package com.diversion.teamcity.common;
 
 import jetbrains.buildServer.vcs.VcsException;
-import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;
 import org.junit.Test;
@@ -37,16 +36,15 @@ public class DvProcessTest {
 
     @Test
     public void runHidesSecretsAndReportsTheExitCode() throws Exception {
-        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
         List<String> logged = new ArrayList<>();
-        String output = DvProcess.run(Arrays.asList("sh", "-c", "echo Logged in as acc-1; echo token dvk_abc"),
+        String output = DvProcess.run(shell("echo Logged in as acc-1; echo token dvk_abc"),
                 new File("."), Collections.<String, String>emptyMap(), Collections.singletonList("dvk_abc"),
                 logged::add, "sign in");
         assertEquals("Logged in as acc-1\ntoken *****\n", output);
         assertEquals(Arrays.asList("Logged in as acc-1", "token *****"), logged);
 
         try {
-            DvProcess.run(Arrays.asList("sh", "-c", "echo bad dvk_abc; exit 3"), new File("."),
+            DvProcess.run(shell("echo bad dvk_abc; exit 3"), new File("."),
                     Collections.<String, String>emptyMap(), Collections.singletonList("dvk_abc"), line -> { }, "sign in");
             fail("expected VcsException");
         } catch (VcsException e) {
@@ -58,23 +56,23 @@ public class DvProcessTest {
 
     @Test
     public void aCommandPastTheTimeLimitIsKilled() throws Exception {
-        assumeShell();
         File pidFile = temp.newFile("pid");
+        // PowerShell takes seconds to start, and it must write its process ID before the time limit.
+        long limit = TestOs.WINDOWS ? 10_000 : 1_000;
         long start = System.currentTimeMillis();
         try {
             DvProcess.run(sleeper(pidFile), temp.getRoot(), Collections.<String, String>emptyMap(),
-                    Collections.<String>emptyList(), line -> { }, "download dv.commit.1", 1_000);
+                    Collections.<String>emptyList(), line -> { }, "download dv.commit.1", limit);
             fail("expected VcsException");
         } catch (VcsException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("within 1000 ms, so it was stopped"));
+            assertTrue(e.getMessage(), e.getMessage().contains("within " + limit + " ms, so it was stopped"));
         }
-        assertTrue(System.currentTimeMillis() - start < 20_000);
+        assertTrue(System.currentTimeMillis() - start < limit + 20_000);
         assertDies(pidFile);
     }
 
     @Test
     public void anInterruptKillsTheCommand() throws Exception {
-        assumeShell();
         File pidFile = temp.newFile("pid");
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         AtomicBoolean interruptKept = new AtomicBoolean();
@@ -88,7 +86,7 @@ public class DvProcessTest {
             }
         });
         build.start();
-        long deadline = System.currentTimeMillis() + 10_000;
+        long deadline = System.currentTimeMillis() + 30_000;
         while (pidFile.length() == 0 && System.currentTimeMillis() < deadline) {
             Thread.sleep(50);
         }
@@ -102,24 +100,44 @@ public class DvProcessTest {
         assertDies(pidFile);
     }
 
-    private static List<String> sleeper(File pidFile) {
-        return Arrays.asList("sh", "-c", "echo $$ > '" + pidFile.getAbsolutePath() + "'; exec sleep 60");
+    /** A shell command; ";" separates commands. */
+    private static List<String> shell(String script) {
+        if (TestOs.WINDOWS) {
+            // No space before "&": cmd would keep it at the end of the echoed line.
+            return Arrays.asList("cmd", "/c", script.replace("; ", "& "));
+        }
+        return Arrays.asList("sh", "-c", script);
     }
 
-    private static void assumeShell() {
-        Assume.assumeFalse(System.getProperty("os.name").toLowerCase().contains("win"));
+    /** Writes its process ID to the file, then runs for 2 minutes. */
+    private static List<String> sleeper(File pidFile) {
+        String pid = pidFile.getAbsolutePath();
+        if (TestOs.WINDOWS) {
+            return Arrays.asList("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "Set-Content -Path '" + pid + "' -Value $PID; Start-Sleep -Seconds 120");
+        }
+        return Arrays.asList("sh", "-c", "echo $$ > '" + pid + "'; exec sleep 120");
     }
 
     private static void assertDies(File pidFile) throws Exception {
         String pid = new String(Files.readAllBytes(pidFile.toPath()), StandardCharsets.UTF_8).trim();
+        assertFalse("no process ID in " + pidFile, pid.isEmpty());
         long deadline = System.currentTimeMillis() + 10_000;
         while (System.currentTimeMillis() < deadline) {
-            if (new ProcessBuilder("kill", "-0", pid).start().waitFor() != 0) {
+            if (!isAlive(pid)) {
                 return;
             }
             Thread.sleep(100);
         }
         fail("dv process " + pid + " still runs");
+    }
+
+    private static boolean isAlive(String pid) throws Exception {
+        if (TestOs.WINDOWS) {
+            String tasks = TestOs.runCmd("tasklist", "/FI", "PID eq " + pid, "/NH", "/FO", "CSV");
+            return tasks.contains("\"" + pid + "\"");
+        }
+        return new ProcessBuilder("kill", "-0", pid).start().waitFor() == 0;
     }
 
     @Test
